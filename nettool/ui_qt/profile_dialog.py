@@ -1,0 +1,370 @@
+# -*- coding: utf-8 -*-
+"""組別設定編輯視窗：頁籤 1~6、雙欄精簡表單、即時驗證。"""
+from __future__ import annotations
+
+import copy
+from typing import Optional
+
+from PyQt6.QtCore import QPoint, QRectF, QRegularExpression, QSize, Qt
+from PyQt6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter, QRegularExpressionValidator, QShortcut
+from PyQt6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
+                             QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget)
+
+from .theme import C, DIALOG_W, font
+from .validators import (COMMON_PREFIXES, mask_label, mask_to_prefix, normalize_mask,
+                         validate_profile)
+from .widgets import ChevronCombo, SegmentedTabs, TitleBar, TitleButton, paint_icon
+
+
+
+
+class Field(QWidget):
+    """標籤在上、欄位、錯誤訊息在下。"""
+    def __init__(self, label: str, widget: QWidget, hint: str = "", parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(3)
+        top = QHBoxLayout(); top.setSpacing(6)
+        self.label = QLabel(label); self.label.setProperty("role", "fieldlabel")
+        top.addWidget(self.label)
+        if hint:
+            h = QLabel(hint); h.setProperty("role", "dim"); top.addWidget(h)
+        top.addStretch(1)
+        v.addLayout(top)
+        self.widget = widget
+        v.addWidget(widget)
+        self.err = QLabel(); self.err.setProperty("role", "error")
+        self.err.setWordWrap(True)
+        self.err.hide()
+        v.addWidget(self.err)
+
+    def set_error(self, msg: Optional[str]):
+        self.widget.setProperty("error", bool(msg))
+        self.widget.style().unpolish(self.widget); self.widget.style().polish(self.widget)
+        self.err.setText(f"✕  {msg}" if msg else "")
+        self.err.setVisible(bool(msg))
+
+    def setEnabled(self, on):
+        super().setEnabled(on)
+        self.label.setStyleSheet("" if on else f"color:{C['dim']};")
+
+
+class DialogPanel(QFrame):
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QColor("#2C3850")); p.setBrush(QColor(C["bg"]))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+
+
+class ProfileDialog(QDialog):
+    def __init__(self, profiles: list[dict], adapters: list[dict], start_index: int = 0, parent=None):
+        super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowTitle("編輯組別設定")
+        self.setModal(True)
+        self.original = copy.deepcopy(profiles[:6])
+        self.work = copy.deepcopy(profiles[:6])
+        self.adapters = adapters or []
+        self.idx = start_index
+        self.result_profiles: Optional[list[dict]] = None
+        self.apply_id: Optional[int] = None
+        self._loading = False
+        self._touched: set[str] = set()
+        self._build()
+        self._load(self.idx)
+        self.tabs.set_current(self.idx)
+        self._refresh_tab_marks()
+
+    # ------------------------------------------------------------------ 建構
+    def _build(self):
+        outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0)
+        panel = DialogPanel(); outer.addWidget(panel)
+        root = QVBoxLayout(panel); root.setContentsMargins(1, 1, 1, 1); root.setSpacing(0)
+        tb = TitleBar("編輯組別設定", self)
+        close = TitleButton("close", "取消（Esc）", close=True); close.clicked.connect(self.reject)
+        tb.add_button(close)
+        root.addWidget(tb)
+
+        body = QVBoxLayout(); body.setContentsMargins(14, 0, 14, 12); body.setSpacing(8)
+        root.addLayout(body)
+        sub = QLabel("可切換 6 組；儲存前會檢查 IP、遮罩、DNS 與 VLAN。")
+        sub.setProperty("role", "muted")
+        body.addWidget(sub)
+        self.tabs = SegmentedTabs([f"組別 {i}" for i in range(1, 7)])
+        self.tabs.currentChanged.connect(self._on_tab)
+        body.addWidget(self.tabs)
+
+        card = QFrame(); card.setObjectName("Card")
+        g = QGridLayout(card); g.setContentsMargins(12, 10, 12, 12)
+        g.setHorizontalSpacing(10); g.setVerticalSpacing(8)
+        g.setColumnStretch(0, 1); g.setColumnStretch(1, 1)
+        self.fields: dict[str, Field] = {}
+
+        def line(ph="", ip=False):
+            w = QLineEdit(); w.setPlaceholderText(ph)
+            if ip:
+                w.setFont(font(12.5, 400, mono=True))
+                w.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9.]{0,15}")))
+            return w
+
+        self.ed_name = line("例如：組別 1 - 公司內網")
+        self.fields["name"] = Field("組別名稱", self.ed_name)
+        g.addWidget(self.fields["name"], 0, 0, 1, 2)
+
+        self.cb_adapter = ChevronCombo()
+        self.cb_adapter.view().setMinimumWidth(380)
+        self.fields["adapter_name"] = Field("目標網卡", self.cb_adapter)
+        g.addWidget(self.fields["adapter_name"], 1, 0, 1, 2)
+
+        # IP 模式
+        g.addWidget(self._mode_row("IP 模式", "固定 IP (Static)", "自動取得 (DHCP)", "ip"), 2, 0, 1, 2)
+        self.ed_ip = line("192.168.1.100", ip=True)
+        self.fields["ip_address"] = Field("IPv4 位址", self.ed_ip)
+        g.addWidget(self.fields["ip_address"], 3, 0, Qt.AlignmentFlag.AlignTop)
+        self.cb_mask = ChevronCombo(); self.cb_mask.setEditable(True)
+        self.cb_mask.setFont(font(12.5, 400, mono=True))
+        self.cb_mask.lineEdit().setFont(font(12.5, 400, mono=True))
+        for pf in COMMON_PREFIXES:
+            self.cb_mask.addItem(mask_label(pf))
+        self.cb_mask.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.cb_mask.lineEdit().setPlaceholderText("255.255.255.0 或 /24")
+        self.fields["subnet_mask"] = Field("子網路遮罩", self.cb_mask)
+        g.addWidget(self.fields["subnet_mask"], 3, 1, Qt.AlignmentFlag.AlignTop)
+        self.ed_gw = line("可留空", ip=True)
+        self.fields["gateway"] = Field("預設閘道", self.ed_gw, "選填")
+        g.addWidget(self.fields["gateway"], 4, 0, Qt.AlignmentFlag.AlignTop)
+        self.ed_vlan = line("0 = 不使用")
+        self.ed_vlan.setFont(font(12.5, 400, mono=True))
+        self.ed_vlan.setValidator(QRegularExpressionValidator(QRegularExpression(r"\d{0,4}")))
+        self.fields["vlan_id"] = Field("VLAN ID", self.ed_vlan, "0 ~ 4094")
+        g.addWidget(self.fields["vlan_id"], 4, 1, Qt.AlignmentFlag.AlignTop)
+
+        sep = QFrame(); sep.setObjectName("Divider")
+        g.addWidget(sep, 5, 0, 1, 2)
+        g.addWidget(self._mode_row("DNS 模式", "固定 DNS", "自動取得 DNS", "dns"), 6, 0, 1, 2)
+        self.ed_dns1 = line("8.8.8.8", ip=True)
+        self.fields["dns_primary"] = Field("主 DNS", self.ed_dns1, "選填")
+        g.addWidget(self.fields["dns_primary"], 7, 0, Qt.AlignmentFlag.AlignTop)
+        self.ed_dns2 = line("1.1.1.1", ip=True)
+        self.fields["dns_secondary"] = Field("次 DNS", self.ed_dns2, "選填")
+        g.addWidget(self.fields["dns_secondary"], 7, 1, Qt.AlignmentFlag.AlignTop)
+        body.addWidget(card)
+
+        # 頁尾
+        foot = QHBoxLayout(); foot.setSpacing(8)
+        self.lbl_msg = QLabel(""); self.lbl_msg.setProperty("role", "error")
+        self.lbl_msg.setWordWrap(True)
+        foot.addWidget(self.lbl_msg, 1)
+        self.btn_cancel = QPushButton("取消"); self.btn_cancel.clicked.connect(self.reject)
+        self.btn_save = QPushButton("儲存設定"); self.btn_save.setProperty("kind", "primary")
+        self.btn_save.setToolTip("儲存 6 組設定（Ctrl+S）")
+        self.btn_save.clicked.connect(lambda: self._commit(apply=False))
+        self.btn_apply = QPushButton("套用並立即切換"); self.btn_apply.setProperty("kind", "success")
+        self.btn_apply.setToolTip("儲存後立即切換到目前編輯的組別")
+        self.btn_apply.clicked.connect(lambda: self._commit(apply=True))
+        for b in (self.btn_cancel, self.btn_save, self.btn_apply):
+            b.setFixedHeight(30); b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setAutoDefault(False)
+            foot.addWidget(b)
+        body.addSpacing(2)
+        body.addLayout(foot)
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=lambda: self._commit(False))
+
+        # 即時驗證：欄位被碰過（離開焦點）後才開始即時標紅，避免一打字就報錯
+        for key, f in self.fields.items():
+            w = f.widget
+            le = w.lineEdit() if isinstance(w, QComboBox) and w.isEditable() else w
+            if isinstance(le, QLineEdit):
+                le.textChanged.connect(lambda _t, k=key: self._live(k))
+                le.editingFinished.connect(lambda k=key: self._touch(k))
+        self.cb_adapter.currentIndexChanged.connect(lambda _i: self._live("adapter_name"))
+
+        self.setFixedWidth(DIALOG_W)
+
+    def _mode_row(self, title, a, b, which):
+        w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(14)
+        l = QLabel(title); l.setProperty("role", "fieldlabel"); l.setFixedWidth(56)
+        h.addWidget(l)
+        r1, r2 = QRadioButton(a), QRadioButton(b)
+        for r in (r1, r2):
+            r.setCursor(Qt.CursorShape.PointingHandCursor)
+        grp = QButtonGroup(w); grp.addButton(r1); grp.addButton(r2)
+        h.addWidget(r1); h.addWidget(r2); h.addStretch(1)
+        if which == "ip":
+            self.rb_static, self.rb_dhcp = r1, r2
+            r2.toggled.connect(self._update_enabled)
+        else:
+            self.rb_dns_static, self.rb_dns_auto = r1, r2
+            r2.toggled.connect(self._update_enabled)
+        r1.setChecked(True)
+        return w
+
+    # ------------------------------------------------------------------ 資料 ↔ 表單
+    def _fill_adapters(self, current: str):
+        cb = self.cb_adapter
+        cb.blockSignals(True)
+        cb.clear()
+        names = [a["name"] for a in self.adapters]
+        if current and current not in names:
+            cb.addItem(f"{current}（不在系統中）", current)
+            cb.setItemData(0, QColor(C["warning"]), Qt.ItemDataRole.ForegroundRole)
+        for a in self.adapters:
+            state = "已連線" if a.get("connected") else "未連線"
+            text = f"{a['name']} — {a.get('description', '')}（{state}）"
+            cb.addItem(text, a["name"])
+            cb.setItemData(cb.count() - 1, text, Qt.ItemDataRole.ToolTipRole)
+        i = cb.findData(current)
+        cb.setCurrentIndex(i if i >= 0 else 0)
+        cb.setToolTip(cb.currentText())
+        cb.blockSignals(False)
+
+    def _load(self, i):
+        self._loading = True
+        p = self.work[i]
+        self.ed_name.setText(p.get("name", ""))
+        self._fill_adapters(p.get("adapter_name", ""))
+        (self.rb_dhcp if p.get("dhcp_enabled") else self.rb_static).setChecked(True)
+        self.ed_ip.setText(p.get("ip_address", ""))
+        m = p.get("subnet_mask", "") or ""
+        pf = mask_to_prefix(m)
+        self.cb_mask.setEditText(mask_label(pf) if pf is not None else m)
+        if not m and not p.get("dhcp_enabled"):
+            self.cb_mask.setEditText(mask_label(24))
+        self.ed_gw.setText(p.get("gateway", ""))
+        vlan = p.get("vlan_id", 0)
+        self.ed_vlan.setText("" if vlan in (0, "0", None, "") else str(vlan))
+        (self.rb_dns_auto if p.get("dns_dhcp") else self.rb_dns_static).setChecked(True)
+        self.ed_dns1.setText(p.get("dns_primary", ""))
+        self.ed_dns2.setText(p.get("dns_secondary", ""))
+        self._touched.clear()
+        for f in self.fields.values():
+            f.set_error(None)
+        self._update_enabled()
+        self._loading = False
+        self._show_errors(self._errors_for_tab(i), only_touched=False) if self.tabs.btns[i].error else None
+
+    def _read(self) -> dict:
+        p = copy.deepcopy(self.work[self.idx])
+        p["name"] = self.ed_name.text().strip()
+        p["adapter_name"] = self.cb_adapter.currentData() or ""
+        p["dhcp_enabled"] = self.rb_dhcp.isChecked()
+        p["ip_address"] = self.ed_ip.text().strip()
+        raw_mask = self.cb_mask.currentText().strip()
+        p["subnet_mask"] = normalize_mask(raw_mask) or raw_mask
+        p["gateway"] = self.ed_gw.text().strip()
+        p["dns_dhcp"] = self.rb_dns_auto.isChecked()
+        p["dns_primary"] = self.ed_dns1.text().strip()
+        p["dns_secondary"] = self.ed_dns2.text().strip()
+        t = self.ed_vlan.text().strip()
+        p["vlan_id"] = int(t) if t.isdigit() and int(t) <= 4094 else (t or 0)
+        if p["dhcp_enabled"]:
+            # DHCP 時保留使用者原本輸入的固定 IP，方便切回 Static；比對時不使用
+            pass
+        return p
+
+    def _store(self):
+        self.work[self.idx] = self._read()
+
+    # ------------------------------------------------------------------ 互動
+    def _update_enabled(self):
+        dhcp = self.rb_dhcp.isChecked()
+        for k in ("ip_address", "subnet_mask", "gateway"):
+            self.fields[k].setEnabled(not dhcp)
+            if dhcp:
+                self.fields[k].set_error(None)
+        auto = self.rb_dns_auto.isChecked()
+        for k in ("dns_primary", "dns_secondary"):
+            self.fields[k].setEnabled(not auto)
+            if auto:
+                self.fields[k].set_error(None)
+        if not self._loading:
+            self._live(None)
+
+    def _touch(self, key):
+        self._touched.add(key)
+        self._live(key)
+
+    def _live(self, key):
+        if self._loading:
+            return
+        if key == "adapter_name":
+            self.cb_adapter.setToolTip(self.cb_adapter.currentText())
+        errs = validate_profile(self._read())
+        self._show_errors(errs, only_touched=True)
+        self._refresh_tab_marks(current_errs=errs)
+
+    def _show_errors(self, errs, only_touched=False):
+        for k, f in self.fields.items():
+            if not f.isEnabled():
+                f.set_error(None); continue
+            show = (not only_touched) or k in self._touched or f.err.isVisible()
+            f.set_error(errs.get(k) if show else None)
+        self.adjustSize()
+
+    def _errors_for_tab(self, i):
+        return validate_profile(self.work[i])
+
+    def _refresh_tab_marks(self, current_errs=None):
+        for i, b in enumerate(self.tabs.btns):
+            p = self._read() if i == self.idx else self.work[i]
+            errs = current_errs if (i == self.idx and current_errs is not None) else validate_profile(p)
+            b.error = bool(errs) and (i != self.idx or bool(self._touched) or b.error)
+            b.dirty = p != self.original[i]
+            b.setToolTip(p.get("name", "") + ("\n⚠ 有欄位需要修正" if errs else "")
+                         + ("\n● 尚未儲存的變更" if b.dirty else ""))
+            b.update()
+
+    def _on_tab(self, i):
+        self._store()
+        self.idx = i
+        self._load(i)
+        self._refresh_tab_marks()
+        self.lbl_msg.setText("")
+
+    def _commit(self, apply: bool):
+        self._store()
+        bad = [(i, validate_profile(p)) for i, p in enumerate(self.work)]
+        bad = [(i, e) for i, e in bad if e]
+        if bad:
+            for i, _e in bad:
+                self.tabs.btns[i].error = True
+            first = next((x for x in bad if x[0] == self.idx), bad[0])
+            if first[0] != self.idx:
+                self.idx = first[0]
+                self.tabs.set_current(self.idx)
+                self._load(self.idx)
+            self._touched = set(first[1].keys())
+            self._show_errors(first[1], only_touched=False)
+            self._refresh_tab_marks()
+            ids = "、".join(str(i + 1) for i, _ in bad)
+            n = sum(len(e) for _, e in bad)
+            self.lbl_msg.setText(f"組別 {ids} 有 {n} 個欄位需要修正")
+            w = self.fields[next(iter(first[1]))].widget
+            w.setFocus()
+            return
+        for p in self.work:
+            p["vlan_id"] = int(p.get("vlan_id") or 0)
+        self.result_profiles = self.work
+        self.apply_id = self.work[self.idx]["id"] if apply else None
+        self.accept()
+
+    # ------------------------------------------------------------------ 位置
+    def place_near(self, main: QWidget):
+        self.adjustSize()
+        scr = QGuiApplication.screenAt(main.geometry().center()) or main.screen()
+        a = scr.availableGeometry()
+        mg = main.geometry()
+        side = getattr(getattr(main, "dock", None), "side", "none")
+        sz = self.sizeHint()
+        if side == "right":
+            x = mg.left() - sz.width() - 8
+        elif side == "left":
+            x = mg.right() + 8
+        else:
+            x = mg.center().x() - sz.width() // 2
+        y = mg.top() + 20 if side != "none" else mg.center().y() - sz.height() // 2
+        x = max(a.left() + 8, min(x, a.right() - sz.width() - 8))
+        y = max(a.top() + 8, min(y, a.bottom() - sz.height() - 8))
+        self.move(QPoint(x, y))

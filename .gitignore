@@ -1,0 +1,43 @@
+# Python / caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Build & PyInstaller artifacts
+build/
+dist/
+*.manifest
+
+# Runtime user config, logs, and custom local OUI overrides
+config.json
+*.tmp
+*.log
+oui_custom.csv
+
+# Code signing certificates & private keys (NEVER commit private keys)
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*.crt
+
+# Legacy / local archive bundles
+nettool-ui.zip
+*.zip
+
+# IDE & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

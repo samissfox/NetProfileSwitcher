@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import os
+import shutil
+import subprocess
 import sys
 from datetime import datetime
 from typing import Optional
@@ -20,12 +23,31 @@ from .theme import C, PANEL_W, RADIUS, font, qc
 from .validators import mask_to_prefix
 from .pages import ManualPage, PingPage, ScanPage, TracertPage
 from .pages.base import ToolContext
-from .widgets import (CopyLabel, DockStrip, ElideLabel, ProfileTile, SegmentedTabs, StatusPill, Tag, TitleBar,
+from .widgets import (CopyLabel, DockStrip, ElideLabel, ProfileTile, ProtoSwitch, SegmentedTabs, StatusPill, Tag, TitleBar,
                       TitleButton, make_app_icon, make_icon, paint_icon, short_name, strip_label)
 
 
 TAB_LABELS = ["切換", "手動設定", "Ping", "Tracert", "Port 掃描"]
 TAB_ICONS = ["swap", "sliders", "pulse", "route", "scan"]
+
+
+def launch_terminal(kind: str) -> None:
+    """快速開啟獨立主控台視窗（CMD 或 Windows PowerShell），繼承目前權限且不阻塞 UI。"""
+    k = (kind or "").strip().lower()
+    if k == "cmd":
+        exe = os.environ.get("COMSPEC") or shutil.which("cmd.exe") or "cmd.exe"
+        cmd = [exe]
+    elif k in ("ps", "powershell"):
+        exe = shutil.which("powershell.exe") or r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        cmd = [exe, "-NoLogo"]
+    else:
+        raise ValueError(f"不支援的終端機類型：{kind}")
+
+    cwd = os.path.expanduser("~")
+    if not cwd or not os.path.isdir(cwd):
+        cwd = None
+    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) if sys.platform == "win32" else 0
+    subprocess.Popen(cmd, cwd=cwd, creationflags=flags, close_fds=True)
 
 # =============================================================================
 # 背景執行緒
@@ -122,6 +144,7 @@ class MainWindow(QWidget):
         self._switch_target: Optional[int] = None
         self._workers: list[Worker] = []
         self._placed = False
+        self.proto_mode: str = "v6" if str(self.settings.get("ip_view_mode") or "v4").lower() == "v6" else "v4"
 
         self.setWindowTitle("網路設定快速切換")
         self.setWindowIcon(make_app_icon())
@@ -188,6 +211,10 @@ class MainWindow(QWidget):
 
         # ---- 標題列
         self.titlebar = TitleBar("網路設定快速切換", self)
+        self.proto_badge = Tag("IPv4", "info")
+        self.proto_badge.setFixedHeight(17)
+        self.proto_badge.setToolTip("目前協議視圖（可點擊卡片右側 v4/v6 撥桿切換）")
+        self.titlebar.layout().insertWidget(2, self.proto_badge)
         if demo:
             self.titlebar.badge.setText("DEMO")
             self.titlebar.badge.setStyleSheet(
@@ -295,8 +322,9 @@ class MainWindow(QWidget):
         self.lbl_nic_desc.setStyleSheet(f"color:{C['muted']};")
         nic.addWidget(self.lbl_nic); nic.addWidget(self.lbl_nic_desc, 1)
         g.addLayout(nic, 0, 1, 1, 3)
-        # IPv4
-        g.addWidget(key("IPv4"), 1, 0)
+        # IPv4 / IPv6
+        self.lbl_ip_key = key("IPv4")
+        g.addWidget(self.lbl_ip_key, 1, 0)
         ipr = QHBoxLayout(); ipr.setSpacing(6); ipr.setContentsMargins(0, 0, 0, 0)
         self.val_ip = CopyLabel("—")
         self.tag_ip = Tag("DHCP")
@@ -312,8 +340,9 @@ class MainWindow(QWidget):
         self.val_vlan.setMinimumHeight(20)
         self.val_vlan.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         g.addWidget(self.val_vlan, 2, 3)
-        # DNS
-        g.addWidget(key("DNS"), 3, 0)
+        # DNS / DNS6
+        self.lbl_dns_key = key("DNS")
+        g.addWidget(self.lbl_dns_key, 3, 0)
         dr = QHBoxLayout(); dr.setSpacing(6); dr.setContentsMargins(0, 0, 0, 0)
         self.val_dns1 = CopyLabel("—")
         self.val_dns2 = CopyLabel("")
@@ -323,7 +352,16 @@ class MainWindow(QWidget):
         dr.addWidget(self.val_dns1); dr.addWidget(self.val_dns2); dr.addWidget(self.tag_dns)
         dr.addStretch(1)
         g.addLayout(dr, 3, 1, 1, 3)
-        cl.addLayout(g)
+
+        # 方案三：卡片右側內嵌直立 v4 / v6 分段撥桿
+        self.proto_switch = ProtoSwitch(self.proto_mode, card)
+        self.proto_switch.protoChanged.connect(lambda m: self.set_proto_mode(m, save=True))
+        grid_row = QHBoxLayout()
+        grid_row.setContentsMargins(0, 0, 0, 0)
+        grid_row.setSpacing(8)
+        grid_row.addLayout(g, 1)
+        grid_row.addWidget(self.proto_switch)
+        cl.addLayout(grid_row)
         sw.addWidget(card)
 
         # ---- 快速切換標頭
@@ -331,8 +369,43 @@ class MainWindow(QWidget):
         st = QLabel("快速切換"); st.setProperty("role", "section")
         sh.addWidget(st)
         hint = QLabel("Ctrl+1~6"); hint.setProperty("role", "dim")
-        sh.addSpacing(4); sh.addWidget(hint)
+        sh.addSpacing(3); sh.addWidget(hint)
         sh.addStretch(1)
+
+        # 快速開啟終端機（CMD / PowerShell）
+        self.btn_cmd = QPushButton("CMD")
+        self.btn_cmd.setObjectName("BtnQuickCmd")
+        self.btn_cmd.setFont(font(10.5, 700, mono=True))
+        self.btn_cmd.setFixedHeight(22)
+        self.btn_cmd.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cmd.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_cmd.setToolTip("快速開啟命令提示字元 (CMD)")
+        self.btn_cmd.setStyleSheet(
+            f"QPushButton{{background:{C['tile']};border:1px solid {C['tile_border']};border-radius:5px;"
+            f"color:{C['text2']};padding:0 6px;min-height:0;}}"
+            f"QPushButton:hover{{background:{C['tile_hover']};border-color:{C['primary']};color:{C['text']};}}"
+            f"QPushButton:pressed{{background:{C['field']};}}"
+        )
+        self.btn_cmd.clicked.connect(lambda: self.open_terminal("cmd"))
+
+        self.btn_ps = QPushButton("PS")
+        self.btn_ps.setObjectName("BtnQuickPs")
+        self.btn_ps.setFont(font(10.5, 700, mono=True))
+        self.btn_ps.setFixedHeight(22)
+        self.btn_ps.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ps.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_ps.setToolTip("快速開啟 Windows PowerShell")
+        self.btn_ps.setStyleSheet(
+            f"QPushButton{{background:#13203A;border:1px solid #26406E;border-radius:5px;"
+            f"color:#7CC4FA;padding:0 6px;min-height:0;}}"
+            f"QPushButton:hover{{background:#1B2E52;border-color:{C['primary']};color:#FFFFFF;}}"
+            f"QPushButton:pressed{{background:#0F1A30;}}"
+        )
+        self.btn_ps.clicked.connect(lambda: self.open_terminal("powershell"))
+        sh.addWidget(self.btn_cmd)
+        sh.addWidget(self.btn_ps)
+        sh.addSpacing(4)
+
         self.btn_auto = QPushButton(" 自動")
         self.btn_auto.setCheckable(True)
         self.btn_auto.setChecked(bool(self.settings.get("auto_refresh", True)))
@@ -344,7 +417,7 @@ class MainWindow(QWidget):
         self.btn_refresh.setProperty("kind", "ghost")
         self.btn_refresh.setToolTip("重新讀取網卡狀態（F5）")
         self.btn_refresh.clicked.connect(lambda: self.refresh())
-        self.btn_edit = QPushButton(" 編輯組別")
+        self.btn_edit = QPushButton(" 編輯")
         self.btn_edit.setIcon(make_icon("gear", C["text2"], 14)); self.btn_edit.setIconSize(QSize(13, 13))
         self.btn_edit.setProperty("kind", "ghost")
         self.btn_edit.setToolTip("編輯 6 組設定（Ctrl+E）")
@@ -370,6 +443,7 @@ class MainWindow(QWidget):
         self.stack.addWidget(self.manual_page)
         self.manual_page.busyChanged.connect(lambda on: self._on_tool_running(1, on))
         self.manual_page.applied.connect(self._on_manual_applied)
+        self.manual_page.protoChanged.connect(lambda m: self.set_proto_mode(m, save=True))
 
         # ---- 網路工具頁
         self.tool_ctx = ToolContext(self.backend, self.settings, lambda: self.status, self._save_config)
@@ -377,7 +451,10 @@ class MainWindow(QWidget):
         for i, pg in enumerate(self.tool_pages, start=2):
             self.stack.addWidget(pg)
             pg.runningChanged.connect(lambda on, idx=i: self._on_tool_running(idx, on))
+            if hasattr(pg, "protoChanged"):
+                pg.protoChanged.connect(lambda m: self.set_proto_mode(m, save=True))
         self.nav.currentChanged.connect(self.set_tab)
+        self.set_proto_mode(self.proto_mode, save=False)
 
         # ---- 頁尾
         foot = QFrame(); foot.setObjectName("Footer")
@@ -700,6 +777,26 @@ class MainWindow(QWidget):
             msgs.append(self.status["warning"])
         return "\n".join(msgs)
 
+    def set_proto_mode(self, mode: str, save: bool = True):
+        """全域同步方案三側邊撥桿（v4 / v6）到主畫面、手動設定與工具分頁。"""
+        target = "v6" if mode == "v6" else "v4"
+        self.proto_mode = target
+        self.settings["ip_view_mode"] = target
+        if hasattr(self, "proto_badge"):
+            self.proto_badge.setText("IPv6" if target == "v6" else "IPv4")
+            self.proto_badge.set_kind("teal" if target == "v6" else "info")
+        if hasattr(self, "proto_switch"):
+            self.proto_switch.set_mode(target, emit=False)
+        if hasattr(self, "manual_page") and hasattr(self.manual_page, "set_proto_mode"):
+            self.manual_page.set_proto_mode(target)
+        for pg in getattr(self, "tool_pages", ()):
+            if hasattr(pg, "set_proto_mode"):
+                pg.set_proto_mode(target)
+        if hasattr(self, "lbl_updated"):
+            self._render_status()
+        if save:
+            self._save_config()
+
     def _render_status(self):
         st = self.status or {}
         prof = next((p for p in self.config["profiles"] if p["id"] == self.active_id), None)
@@ -730,29 +827,71 @@ class MainWindow(QWidget):
         self.lbl_nic.setToolTip(f"{st.get('adapter_name', '')}\n{st.get('description', '')}")
         self.lbl_nic_desc.setToolTip(self.lbl_nic.toolTip())
 
-        ip, mask = st.get("ip_address") or "", st.get("subnet_mask") or ""
-        if ip:
-            pf = mask_to_prefix(mask)
-            self.val_ip.set_value(f"{ip} / {mask}" if mask else ip, ip,
-                                  f"{ip}/{pf}" if pf is not None else ip)
+        if self.proto_mode == "v6":
+            self.lbl_ip_key.setText("IPv6")
+            self.lbl_dns_key.setText("DNS6")
+            ip6 = (st.get("ipv6_address") or "").strip()
+            ll6 = (st.get("ipv6_link_local") or "").strip()
+            pf6 = int(st.get("ipv6_prefix") or 0)
+            if ip6:
+                full6 = f"{ip6}/{pf6}" if pf6 else ip6
+                disp6 = full6 if len(full6) <= 23 else (f"{ip6[:17]}…/{pf6}" if pf6 else f"{ip6[:21]}…")
+                tip6 = f"IPv6：{full6}" + (f"\nLink-Local：{ll6}" if ll6 else "")
+                self.val_ip.set_value(disp6, ip6, tip6)
+                self.tag_ip.setText("SLAAC" if st.get("ipv6_dhcp_enabled", True) else "固定")
+                self.tag_ip.set_kind("teal" if st.get("ipv6_dhcp_enabled", True) else "neutral")
+            elif ll6:
+                disp_ll = ll6 if len(ll6) <= 23 else f"{ll6[:21]}…"
+                self.val_ip.set_value(disp_ll, ll6, f"Link-Local：{ll6}（無全域 IPv6）")
+                self.tag_ip.setText("本機")
+                self.tag_ip.set_kind("neutral")
+            else:
+                self.val_ip.set_value("未取得 IPv6", "")
+                self.tag_ip.setText("自動" if st.get("ipv6_dhcp_enabled", True) else "固定")
+                self.tag_ip.set_kind("teal" if st.get("ipv6_dhcp_enabled", True) else "neutral")
+            gw6 = (st.get("ipv6_gateway") or "").strip()
+            disp_gw6 = gw6 if len(gw6) <= 20 else f"{gw6[:18]}…"
+            self.val_gw.set_value(disp_gw6 or "—", gw6, f"IPv6 閘道：{gw6}" if gw6 else (f"Link-Local：{ll6}" if ll6 else ""))
+            v = st.get("vlan_id")
+            self.val_vlan.setText("N/A" if v is None else (str(v) if v else "0"))
+            self.val_vlan.setStyleSheet(f"color:{C['muted'] if v is None or v == 0 else C['text']};")
+            self.val_vlan.setToolTip("網卡不支援 VLAN 或無法讀取" if v is None else
+                                     ("未啟用 VLAN Tag" if not v else f"VLAN ID {v}"))
+            d6_1 = (st.get("ipv6_dns_primary") or "").strip()
+            d6_2 = (st.get("ipv6_dns_secondary") or "").strip()
+            disp_d6_1 = d6_1 if len(d6_1) <= 22 else f"{d6_1[:20]}…"
+            self.val_dns1.set_value(disp_d6_1 or "—", d6_1, f"主 IPv6 DNS：{d6_1}" + (f"\n次 IPv6 DNS：{d6_2}" if d6_2 else ""))
+            self.val_dns2.set_value("", d6_2, "次 IPv6 DNS")
+            self.val_dns2.setVisible(False)
+            self.tag_dns.setText("自動" if st.get("ipv6_dns_dhcp", True) else "固定")
+            self.tag_dns.set_kind("teal" if st.get("ipv6_dns_dhcp", True) else "neutral")
+            self.tag_dns.setVisible(True)
         else:
-            self.val_ip.set_value("未取得 IP", "")
-        self.tag_ip.setText("DHCP" if st.get("dhcp_enabled") else "固定")
-        self.tag_ip.set_kind("info" if st.get("dhcp_enabled") else "neutral")
-        gw = st.get("gateway") or ""
-        self.val_gw.set_value(gw or "—", gw)
-        v = st.get("vlan_id")
-        self.val_vlan.setText("N/A" if v is None else (str(v) if v else "0"))
-        self.val_vlan.setStyleSheet(f"color:{C['muted'] if v is None or v == 0 else C['text']};")
-        self.val_vlan.setToolTip("網卡不支援 VLAN 或無法讀取" if v is None else
-                                 ("未啟用 VLAN Tag" if not v else f"VLAN ID {v}"))
-        d1, d2 = st.get("dns_primary") or "", st.get("dns_secondary") or ""
-        self.val_dns1.set_value(d1 or "—", d1, "主 DNS")
-        self.val_dns2.set_value(f"· {d2}" if d2 else "", d2, "次 DNS")
-        self.val_dns2.setVisible(bool(d2))
-        self.tag_dns.setText("自動" if st.get("dns_dhcp") else "固定")
-        self.tag_dns.set_kind("info" if st.get("dns_dhcp") else "neutral")
-        self.tag_dns.setVisible("dns_dhcp" in st)
+            self.lbl_ip_key.setText("IPv4")
+            self.lbl_dns_key.setText("DNS")
+            ip, mask = st.get("ip_address") or "", st.get("subnet_mask") or ""
+            if ip:
+                pf = mask_to_prefix(mask)
+                self.val_ip.set_value(f"{ip} / {mask}" if mask else ip, ip,
+                                      f"{ip}/{pf}" if pf is not None else ip)
+            else:
+                self.val_ip.set_value("未取得 IP", "")
+            self.tag_ip.setText("DHCP" if st.get("dhcp_enabled") else "固定")
+            self.tag_ip.set_kind("info" if st.get("dhcp_enabled") else "neutral")
+            gw = st.get("gateway") or ""
+            self.val_gw.set_value(gw or "—", gw)
+            v = st.get("vlan_id")
+            self.val_vlan.setText("N/A" if v is None else (str(v) if v else "0"))
+            self.val_vlan.setStyleSheet(f"color:{C['muted'] if v is None or v == 0 else C['text']};")
+            self.val_vlan.setToolTip("網卡不支援 VLAN 或無法讀取" if v is None else
+                                     ("未啟用 VLAN Tag" if not v else f"VLAN ID {v}"))
+            d1, d2 = st.get("dns_primary") or "", st.get("dns_secondary") or ""
+            self.val_dns1.set_value(d1 or "—", d1, "主 DNS")
+            self.val_dns2.set_value(f"· {d2}" if d2 else "", d2, "次 DNS")
+            self.val_dns2.setVisible(bool(d2))
+            self.tag_dns.setText("自動" if st.get("dns_dhcp") else "固定")
+            self.tag_dns.set_kind("info" if st.get("dns_dhcp") else "neutral")
+            self.tag_dns.setVisible("dns_dhcp" in st)
 
         self.warn.set_text(self._warning_text())
         dot = C["success"] if st.get("connected") else C["danger"]
@@ -765,6 +904,7 @@ class MainWindow(QWidget):
 
     def _render_tiles(self):
         for t, p in zip(self.tiles, self.config["profiles"][:6]):
+            t.set_proto_mode(self.proto_mode)
             t.set_profile(p)
             t.set_active(p["id"] == self.active_id and not self._busy)
             t.set_loading(self._busy and p["id"] == self._switch_target)
@@ -893,13 +1033,26 @@ class MainWindow(QWidget):
         self._workers.append(w)
         w.start()
 
+    # ------------------------------------------------------------------ 快速終端機
+    def open_terminal(self, kind: str) -> bool:
+        """從快速切換頁一鍵開啟 CMD 或 PowerShell。"""
+        label = "CMD" if (kind or "").strip().lower() == "cmd" else "PowerShell"
+        try:
+            launch_terminal(kind)
+            self.lbl_updated.setText(f"已開啟 {label} {datetime.now().strftime('%H:%M:%S')}")
+            return True
+        except Exception as e:
+            self._msg(QMessageBox.Icon.Warning, f"無法開啟 {label}", str(e))
+            return False
+
     # ------------------------------------------------------------------ 編輯
     def open_editor(self, index: int = None):
         if self._busy:
             return
         from .profile_dialog import ProfileDialog
         idx = index if index is not None else max(0, (self.active_id or 1) - 1)
-        dlg = ProfileDialog(self.config["profiles"], self.adapters, start_index=idx, parent=self)
+        dlg = ProfileDialog(self.config["profiles"], self.adapters, start_index=idx,
+                            parent=self, initial_proto=self.proto_mode)
         dlg.place_near(self)
         if dlg.exec() and dlg.result_profiles is not None:
             self.config["profiles"][:6] = dlg.result_profiles

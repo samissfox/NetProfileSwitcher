@@ -2,12 +2,21 @@
 """Ping 頁：單一目標 Ping（次數 / 連續 / 逾時）＋ 同網段 C 級快速範圍輪詢（ICMP + ARP + 離線 OUI 廠牌辨識）。"""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout
 
 from nettool.oui import UNKNOWN_VENDOR_LABEL, format_mac, lookup_vendor
 
 from ..theme import C
-from ..validators import is_ipv4, is_ping_range, parse_ping_range, validate_ping_target
+from ..validators import (
+    is_ipv4,
+    is_ipv6,
+    is_ipv6_ndp_target,
+    is_ping_range,
+    parse_ping_range,
+    validate_ping_target,
+)
+from ..widgets import ProtoSwitch
 from .base import ToolPage, field_label, seg, spin
 
 SWEEP_CONCURRENCY = 100
@@ -27,6 +36,13 @@ _SWEEP_STATS = [
     ("avg", "僅ARP"),
     ("mm", "進度"),
 ]
+_NDP_STATS = [
+    ("sent", "鄰居"),
+    ("recv", "在線"),
+    ("loss", "ICMPv6"),
+    ("avg", "僅NDP"),
+    ("mm", "狀態"),
+]
 
 
 def fmt_ms(t) -> str:
@@ -40,9 +56,14 @@ def format_sweep_line(ev: dict) -> str:
     mac = format_mac(ev.get("mac", "")) if ev.get("mac") else ""
     vendor = (ev.get("vendor") or (lookup_vendor(mac) if mac else "")) or UNKNOWN_VENDOR_LABEL
 
-    line = seg(f"{ip:<15}", copy=ip)
+    pad_w = 24 if ":" in ip else 15
+    line = seg(f"{ip:<{pad_w}}", copy=ip)
     if mode == "arp_only":
         line += seg(" [在線 - 僅ARP]", C["warning"], bold=True)
+    elif mode == "ndp_only":
+        line += seg(" [在線 - 僅NDP]", C["warning"], bold=True)
+    elif mode == "icmp6":
+        line += seg(" [在線 - ICMPv6]", "#5EEAD4", bold=True)
     else:
         tm = ev.get("time_ms")
         ms_txt = f" {fmt_ms(tm)}" if tm is not None else ""
@@ -59,9 +80,20 @@ def format_sweep_line(ev: dict) -> str:
 
 class PingPage(ToolPage):
     KEY = "ping"
+    protoChanged = Signal(str)
 
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
+        self.proto_mode = "v4"
+        # 方案三：將 Ping 表單卡拆為左側控制列 + 右側內嵌直立 v4/v6 撥桿
+        split = QHBoxLayout()
+        split.setContentsMargins(0, 0, 0, 0)
+        split.setSpacing(8)
+        left_box = QVBoxLayout()
+        left_box.setContentsMargins(0, 0, 0, 0)
+        left_box.setSpacing(6)
+        orig_form_l = self.form_l
+        self.form_l = left_box
         self.build_target_row("例如 192.168.50.1、192.168.50.1-254 或 192.168.50.0/24")
         row = QHBoxLayout(); row.setSpacing(6)
         row.addWidget(field_label("次數", 30))
@@ -79,32 +111,62 @@ class PingPage(ToolPage):
         self.sp_timeout.setToolTip("單一目標 Ping 每個封包等待回覆的時間")
         row.addWidget(self.sp_timeout)
         row.addStretch(1)
-        self.form_l.addLayout(row)
+        left_box.addLayout(row)
 
         self.lbl_range_hint = QLabel(
             f"同網段快速輪詢模式：{SWEEP_CONCURRENCY} 並發 · {SWEEP_TIMEOUT_MS}ms 逾時 · ICMP + ARP 混合探測"
         )
         self.lbl_range_hint.setProperty("role", "muted")
         self.lbl_range_hint.hide()
-        self.form_l.addWidget(self.lbl_range_hint)
+        left_box.addWidget(self.lbl_range_hint)
+
+        self.proto_switch = ProtoSwitch("v4", self.form)
+        self.proto_switch.protoChanged.connect(self._on_proto_switch)
+        split.addLayout(left_box, 1)
+        split.addWidget(self.proto_switch)
+        orig_form_l.addLayout(split)
+        self.form_l = orig_form_l
 
         self.ed_target.textChanged.connect(lambda _t: self._sync_param_state())
         self.build_output(_SINGLE_STATS,
-                          "按「開始」或 Enter 開始 Ping；輸入 192.168.1.1-254 或 192.168.1.0/24 啟動同網段快速掃描")
+                          "按「開始」或 Enter 開始 Ping；輸入 192.168.1.1-254（IPv4）或 ff02::1（IPv6 NDP）探索同網段裝置")
         self._reset_counts()
         self._sync_param_state()
 
+    def _on_proto_switch(self, mode: str):
+        self.set_proto_mode(mode)
+        self.protoChanged.emit(self.proto_mode)
+
+    def set_proto_mode(self, mode: str):
+        target = "v6" if mode == "v6" else "v4"
+        self.proto_mode = target
+        self.proto_switch.set_mode(target, emit=False)
+        if target == "v6":
+            self.ed_target.setPlaceholderText("例如 2001:db8::1、ff02::1 (IPv6 鄰居) 或主機名稱")
+        else:
+            self.ed_target.setPlaceholderText("例如 192.168.50.1、192.168.50.1-254 或 192.168.50.0/24")
+        self._sync_param_state()
+
     def inputs(self):
-        return [self.ed_target, self.sp_count, self.cb_cont, self.sp_timeout]
+        return [self.ed_target, self.sp_count, self.cb_cont, self.sp_timeout, self.proto_switch]
 
     def _sync_param_state(self):
         if self.running:
             return
-        range_mode = is_ping_range(self.ed_target.text())
-        self.lbl_range_hint.setVisible(range_mode)
-        self.cb_cont.setEnabled(not range_mode)
+        txt = self.ed_target.text()
+        range_mode = is_ping_range(txt)
+        ndp_mode = is_ipv6_ndp_target(txt)
+        if ndp_mode:
+            self.lbl_range_hint.setText("IPv6 鄰居探索模式：ICMPv6 Multicast (ff02::1) + Windows NDP 鄰居快取 + OUI 廠牌")
+        else:
+            self.lbl_range_hint.setText(
+                f"同網段快速輪詢模式：{SWEEP_CONCURRENCY} 並發 · {SWEEP_TIMEOUT_MS}ms 逾時 · ICMP + ARP 混合探測"
+            )
+        special = range_mode or ndp_mode
+        self.lbl_range_hint.setVisible(special)
+        self.cb_cont.setEnabled(not special)
         self.sp_timeout.setEnabled(not range_mode)
-        self.sp_count.setEnabled((not range_mode) and (not self.cb_cont.isChecked()))
+        self.sp_count.setEnabled((not special) and (not self.cb_cont.isChecked()))
 
     def _set_running_ui(self, on):
         super()._set_running_ui(on)
@@ -118,16 +180,34 @@ class PingPage(ToolPage):
     def _populate_fill(self):
         super()._populate_fill()
         st = self.ctx.get_status() or {}
-        ip = (st.get("ip_address") or "").strip()
-        if is_ipv4(ip):
-            subnet_range = ".".join(ip.split(".")[:3]) + ".1-254"
-            first_act = self.fill_menu.actions()[0] if self.fill_menu.actions() else None
-            act = self.fill_menu.addAction(f"目前網段快速掃描　{subnet_range}")
-            act.triggered.connect(lambda _=False, x=subnet_range: self.set_target(x))
-            if first_act is not None:
+        first_act = self.fill_menu.actions()[0] if self.fill_menu.actions() else None
+        extra_actions = []
+        if self.proto_mode == "v6":
+            act_ndp = self.fill_menu.addAction("IPv6 同網段鄰居探索　ff02::1")
+            act_ndp.triggered.connect(lambda _=False: self.set_target("ff02::1"))
+            extra_actions.append(act_ndp)
+            gw6 = (st.get("ipv6_gateway") or "").strip()
+            if is_ipv6(gw6, allow_zone=True):
+                act_gw6 = self.fill_menu.addAction(f"IPv6 預設閘道　{gw6}")
+                act_gw6.triggered.connect(lambda _=False, x=gw6: self.set_target(x))
+                extra_actions.append(act_gw6)
+            ip6 = (st.get("ipv6_address") or "").strip()
+            if is_ipv6(ip6, allow_zone=True):
+                act_ip6 = self.fill_menu.addAction(f"本機 IPv6 位址　{ip6}")
+                act_ip6.triggered.connect(lambda _=False, x=ip6: self.set_target(x))
+                extra_actions.append(act_ip6)
+        else:
+            ip = (st.get("ip_address") or "").strip()
+            if is_ipv4(ip):
+                subnet_range = ".".join(ip.split(".")[:3]) + ".1-254"
+                act = self.fill_menu.addAction(f"目前網段快速掃描　{subnet_range}")
+                act.triggered.connect(lambda _=False, x=subnet_range: self.set_target(x))
+                extra_actions.append(act)
+        if extra_actions and first_act is not None:
+            for act in extra_actions:
                 self.fill_menu.removeAction(act)
                 self.fill_menu.insertAction(first_act, act)
-                self.fill_menu.insertSeparator(first_act)
+            self.fill_menu.insertSeparator(first_act)
 
     def validate(self):
         return validate_ping_target(self.ed_target.text())
@@ -141,6 +221,7 @@ class PingPage(ToolPage):
         self.times: list[float] = []
         self.count = 0
         self.sweep_mode = False
+        self.ndp_mode = False
         self.sweep_total = 0
         self.scanned = 0
         self.online_count = 0
@@ -151,29 +232,40 @@ class PingPage(ToolPage):
     def build_job(self):
         target = self.ed_target.text().strip()
         be = self.ctx.backend
+        if is_ipv6_ndp_target(target):
+            self._next_sweep = True
+            self._next_ndp = True
+            self._next_sweep_total = 0
+            timeout = self.sp_timeout.value()
+            return lambda cancel, emit: be.ping_ndp(target, timeout, cancel, emit)
         if is_ping_range(target):
             ips = parse_ping_range(target)
             self._next_sweep = True
+            self._next_ndp = False
             self._next_sweep_total = len(ips)
             return lambda cancel, emit: be.ping_sweep(
                 target, ips, SWEEP_TIMEOUT_MS, SWEEP_CONCURRENCY, cancel, emit
             )
         self._next_sweep = False
+        self._next_ndp = False
         self._next_sweep_total = 0
         count = 0 if self.cb_cont.isChecked() else self.sp_count.value()
         timeout = self.sp_timeout.value()
         self.count = count
-        return lambda cancel, emit: be.ping(target, count, timeout, cancel, emit)
+        fam = "ipv6" if (self.proto_mode == "v6" or is_ipv6(target, allow_zone=True)) else "auto"
+        return lambda cancel, emit: be.ping(target, count, timeout, cancel, emit, family=fam)
 
     def on_start(self):
         c = self.count
         is_sweep = getattr(self, "_next_sweep", False)
+        is_ndp = getattr(self, "_next_ndp", False)
         total = getattr(self, "_next_sweep_total", 0)
         self._reset_counts()
         self.count = c
         self.sweep_mode = is_sweep
+        self.ndp_mode = is_ndp
         self.sweep_total = total
-        self._apply_stat_labels(_SWEEP_STATS if is_sweep else _SINGLE_STATS)
+        self._apply_stat_labels(_NDP_STATS if is_ndp else (_SWEEP_STATS if is_sweep else _SINGLE_STATS))
         from PySide6.QtWidgets import QTextBrowser
         self.log.setLineWrapMode(
             QTextBrowser.LineWrapMode.WidgetWidth if is_sweep else QTextBrowser.LineWrapMode.NoWrap
@@ -190,7 +282,13 @@ class PingPage(ToolPage):
     # ---- 事件 -------------------------------------------------------------
     def handle(self, ev):
         t = ev.get("type")
-        if t == "sweep_start":
+        if t == "ndp_start":
+            self.ndp_mode = True
+            self.sweep_total = int(ev.get("total") or 0)
+            head = seg(f"IPv6 鄰居探索 {ev.get('target', 'ff02::1')}", C["text"], bold=True)
+            meta = f"  偵測到 {self.sweep_total} 筆 NDP 鄰居快取（ICMPv6 + NDP）"
+            self.log.add(head + seg(meta, C["muted"]))
+        elif t == "sweep_start":
             self.sweep_total = int(ev.get("total") or self.sweep_total)
             head = seg(f"網段掃描 {ev.get('target', '')}", C["text"], bold=True)
             meta = (
@@ -202,7 +300,7 @@ class PingPage(ToolPage):
             self.scanned += 1
             if ev.get("online"):
                 self.online_count += 1
-                if ev.get("mode") == "arp_only":
+                if ev.get("mode") in ("arp_only", "ndp_only"):
                     self.arp_only_count += 1
                 else:
                     self.icmp_count += 1
@@ -219,9 +317,11 @@ class PingPage(ToolPage):
             self.sent += 1; self.recv += 1; self.times.append(ev["time_ms"])
             tm = ev["time_ms"]
             col = C["success"] if tm < 20 else (C["text"] if tm < 100 else C["warning"])
+            ttl_val = ev.get("ttl")
+            ttl_seg = seg(f"  TTL={ttl_val}", C["muted"]) if ttl_val is not None else ""
             self.log.add(seg(f"{ev['seq']:>4}  ") + seg(f"{ev['ip']:<15}", copy=ev["ip"])
                          + seg(f"  {ev.get('bytes', 32):>3}B") + seg(f"  {fmt_ms(tm):>6}", col)
-                         + seg(f"  TTL={ev.get('ttl', '')}", C["muted"]))
+                         + ttl_seg)
         elif t == "timeout":
             self.sent += 1
             self.log.add(seg(f"{ev['seq']:>4}  ") + seg(ev.get("message") or "要求等候逾時", C["warning"]))
@@ -267,7 +367,13 @@ class PingPage(ToolPage):
         if self.sweep_mode:
             ratio = (self.scanned / self.sweep_total) if self.sweep_total else 0.0
             self.progress.set_value(1.0 if not cancelled and not error else ratio, active=False)
-            if self.scanned or self.online_count:
+            if self.ndp_mode:
+                status_txt = "已中斷" if cancelled else "探索完成"
+                self.log.add(seg(
+                    f"── {status_txt}：在線 IPv6 鄰居 {self.online_count} 台（ICMPv6 {self.icmp_count} · 僅NDP {self.arp_only_count}）",
+                    C["text2"],
+                ))
+            elif self.scanned or self.online_count:
                 status_txt = "已中斷" if cancelled else "掃描完成"
                 self.log.add(seg(
                     f"── {status_txt}：已掃描 {self.scanned} / {self.sweep_total}，"

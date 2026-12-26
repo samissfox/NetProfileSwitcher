@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -25,13 +26,15 @@ from PySide6.QtWidgets import (
 from ..backend_interface import NetworkBackend
 from ..theme import C, font
 from ..validators import (
+    COMMON_IPV6_PREFIXES,
     COMMON_PREFIXES,
     mask_label,
     mask_to_prefix,
     normalize_mask,
+    parse_ipv6_prefix,
     validate_profile,
 )
-from ..widgets import ChevronCombo, make_icon
+from ..widgets import ChevronCombo, ProtoSwitch, make_icon
 
 
 class _TaskWorker(QThread):
@@ -96,6 +99,7 @@ class ManualPage(QWidget):
 
     busyChanged = Signal(bool)
     applied = Signal(str, object)
+    protoChanged = Signal(str)
 
     def __init__(self, backend: NetworkBackend, parent=None):
         super().__init__(parent)
@@ -104,8 +108,11 @@ class ManualPage(QWidget):
         self._workers: list[_TaskWorker] = []
         self.busy = False
         self._user_edited = False
-        self._loading = False
+        self._loading = True
+        self.proto_mode = "v4"
         self._build_ui()
+        self._loading = False
+        self._user_edited = False
 
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -151,19 +158,10 @@ class ManualPage(QWidget):
         div1.setObjectName("Divider")
         cl.addWidget(div1)
 
-        # ---- IP 模式
-        cl.addWidget(self._mode_row("IP 模式", "固定 IP (Static)", "自動取得 (DHCP)", "ip"))
-
-        g = QGridLayout()
-        g.setContentsMargins(0, 0, 0, 0)
-        g.setHorizontalSpacing(10)
-        g.setVerticalSpacing(7)
-        g.setColumnStretch(0, 1)
-        g.setColumnStretch(1, 1)
-
+        # ---- 方案三：左側 IPv4 / IPv6 表單堆疊 + 右側內嵌直立 v4 / v6 分段撥桿
         self.fields: dict[str, _CompactField] = {}
 
-        def _line(ph: str = "", ip: bool = False) -> QLineEdit:
+        def _line(ph: str = "", ip: bool = False, ip6: bool = False) -> QLineEdit:
             w = QLineEdit()
             w.setProperty("compact", "true")
             w.setPlaceholderText(ph)
@@ -172,8 +170,27 @@ class ManualPage(QWidget):
             if ip:
                 w.setFont(font(12, 400, mono=True))
                 w.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9.]{0,15}")))
+            elif ip6:
+                w.setFont(font(11.5, 400, mono=True))
+                w.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9a-fA-F:]{0,39}")))
             w.textEdited.connect(self._mark_edited)
             return w
+
+        self.proto_stack = QStackedWidget()
+
+        # -- Page 0: IPv4 表單 --
+        v4_w = QWidget()
+        v4_l = QVBoxLayout(v4_w)
+        v4_l.setContentsMargins(0, 0, 0, 0)
+        v4_l.setSpacing(7)
+        v4_l.addWidget(self._mode_row("IP 模式", "固定 IP (Static)", "自動取得 (DHCP)", "ip"))
+
+        g = QGridLayout()
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(10)
+        g.setVerticalSpacing(7)
+        g.setColumnStretch(0, 1)
+        g.setColumnStretch(1, 1)
 
         self.ed_ip = _line("192.168.1.100", ip=True)
         self.fields["ip_address"] = _CompactField("IPv4 位址", self.ed_ip)
@@ -207,15 +224,12 @@ class ManualPage(QWidget):
         self.ed_vlan.setValidator(QRegularExpressionValidator(QRegularExpression(r"\d{0,4}")))
         self.fields["vlan_id"] = _CompactField("VLAN ID", self.ed_vlan, "0~4094")
         g.addWidget(self.fields["vlan_id"], 1, 1, Qt.AlignmentFlag.AlignTop)
-
-        cl.addLayout(g)
+        v4_l.addLayout(g)
 
         div2 = QFrame()
         div2.setObjectName("Divider")
-        cl.addWidget(div2)
-
-        # ---- DNS 模式
-        cl.addWidget(self._mode_row("DNS 模式", "固定 DNS", "自動取得 DNS", "dns"))
+        v4_l.addWidget(div2)
+        v4_l.addWidget(self._mode_row("DNS 模式", "固定 DNS", "自動取得 DNS", "dns"))
 
         dg = QGridLayout()
         dg.setContentsMargins(0, 0, 0, 0)
@@ -223,16 +237,81 @@ class ManualPage(QWidget):
         dg.setVerticalSpacing(6)
         dg.setColumnStretch(0, 1)
         dg.setColumnStretch(1, 1)
-
         self.ed_dns1 = _line("8.8.8.8", ip=True)
         self.fields["dns_primary"] = _CompactField("主 DNS", self.ed_dns1, "選填")
         dg.addWidget(self.fields["dns_primary"], 0, 0, Qt.AlignmentFlag.AlignTop)
-
         self.ed_dns2 = _line("1.1.1.1", ip=True)
         self.fields["dns_secondary"] = _CompactField("次 DNS", self.ed_dns2, "選填")
         dg.addWidget(self.fields["dns_secondary"], 0, 1, Qt.AlignmentFlag.AlignTop)
+        v4_l.addLayout(dg)
+        self.proto_stack.addWidget(v4_w)
 
-        cl.addLayout(dg)
+        # -- Page 1: IPv6 表單 --
+        v6_w = QWidget()
+        v6_l = QVBoxLayout(v6_w)
+        v6_l.setContentsMargins(0, 0, 0, 0)
+        v6_l.setSpacing(7)
+        v6_l.addWidget(self._tri_mode_row("IPv6", "不變更", "自動 SLAAC", "固定", "ip6"))
+
+        g6 = QGridLayout()
+        g6.setContentsMargins(0, 0, 0, 0)
+        g6.setHorizontalSpacing(10)
+        g6.setVerticalSpacing(7)
+        g6.setColumnStretch(0, 2)
+        g6.setColumnStretch(1, 1)
+
+        self.ed_ip6 = _line("2001:db8:10::50", ip6=True)
+        self.fields["ipv6_address"] = _CompactField("IPv6 位址", self.ed_ip6)
+        g6.addWidget(self.fields["ipv6_address"], 0, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.cb_prefix6 = ChevronCombo()
+        self.cb_prefix6.setEditable(True)
+        self.cb_prefix6.setProperty("compact", "true")
+        self.cb_prefix6.setFont(font(12, 400, mono=True))
+        self.cb_prefix6.lineEdit().setFont(font(12, 400, mono=True))
+        for pf in COMMON_IPV6_PREFIXES:
+            self.cb_prefix6.addItem(f"/{pf}")
+        self.cb_prefix6.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.cb_prefix6.setEditText("/64")
+        self.cb_prefix6.lineEdit().textEdited.connect(self._mark_edited)
+        self.cb_prefix6.activated.connect(self._mark_edited)
+        self.fields["ipv6_prefix"] = _CompactField("前置長度", self.cb_prefix6, "1~128")
+        g6.addWidget(self.fields["ipv6_prefix"], 0, 1, Qt.AlignmentFlag.AlignTop)
+
+        self.ed_gw6 = _line("例如 fe80::1（可留空）", ip6=True)
+        self.fields["ipv6_gateway"] = _CompactField("IPv6 預設閘道", self.ed_gw6, "選填")
+        g6.addWidget(self.fields["ipv6_gateway"], 1, 0, 1, 2, Qt.AlignmentFlag.AlignTop)
+        v6_l.addLayout(g6)
+
+        div6 = QFrame()
+        div6.setObjectName("Divider")
+        v6_l.addWidget(div6)
+        v6_l.addWidget(self._tri_mode_row("DNS6", "不變更", "自動取得", "固定", "dns6"))
+
+        dg6 = QGridLayout()
+        dg6.setContentsMargins(0, 0, 0, 0)
+        dg6.setHorizontalSpacing(10)
+        dg6.setVerticalSpacing(6)
+        dg6.setColumnStretch(0, 1)
+        dg6.setColumnStretch(1, 1)
+        self.ed_dns6_1 = _line("2001:4860:4860::8888", ip6=True)
+        self.fields["ipv6_dns_primary"] = _CompactField("主 IPv6 DNS", self.ed_dns6_1, "選填")
+        dg6.addWidget(self.fields["ipv6_dns_primary"], 0, 0, Qt.AlignmentFlag.AlignTop)
+        self.ed_dns6_2 = _line("2606:4700:4700::1111", ip6=True)
+        self.fields["ipv6_dns_secondary"] = _CompactField("次 IPv6 DNS", self.ed_dns6_2, "選填")
+        dg6.addWidget(self.fields["ipv6_dns_secondary"], 0, 1, Qt.AlignmentFlag.AlignTop)
+        v6_l.addLayout(dg6)
+        self.proto_stack.addWidget(v6_w)
+
+        self.proto_switch = ProtoSwitch("v4", card)
+        self.proto_switch.protoChanged.connect(self._on_proto_switch)
+
+        split = QHBoxLayout()
+        split.setContentsMargins(0, 0, 0, 0)
+        split.setSpacing(8)
+        split.addWidget(self.proto_stack, 1)
+        split.addWidget(self.proto_switch)
+        cl.addLayout(split)
         root.addWidget(card)
 
         # ---- 訊息與操作列
@@ -290,6 +369,41 @@ class ManualPage(QWidget):
         r1.setChecked(True)
         return w
 
+    def _tri_mode_row(self, title: str, a: str, b: str, c: str, which: str) -> QWidget:
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        lbl = QLabel(title)
+        lbl.setProperty("role", "fieldlabel")
+        lbl.setFixedWidth(44)
+        lbl.setMinimumHeight(20)
+        h.addWidget(lbl)
+        r1, r2, r3 = QRadioButton(a), QRadioButton(b), QRadioButton(c)
+        grp = QButtonGroup(w)
+        for r in (r1, r2, r3):
+            r.setCursor(Qt.CursorShape.PointingHandCursor)
+            grp.addButton(r)
+            h.addWidget(r)
+            r.toggled.connect(self._on_mode_toggled)
+        h.addStretch(1)
+        if which == "ip6":
+            self.rb_v6_keep, self.rb_v6_auto, self.rb_v6_static = r1, r2, r3
+        else:
+            self.rb_dns6_keep, self.rb_dns6_auto, self.rb_dns6_static = r1, r2, r3
+        r1.setChecked(True)
+        return w
+
+    def _on_proto_switch(self, mode: str):
+        self.set_proto_mode(mode)
+        self.protoChanged.emit(self.proto_mode)
+
+    def set_proto_mode(self, mode: str):
+        target = "v6" if mode == "v6" else "v4"
+        self.proto_mode = target
+        self.proto_switch.set_mode(target, emit=False)
+        self.proto_stack.setCurrentIndex(1 if target == "v6" else 0)
+
     # ------------------------------------------------------------------ 同步與表單資料
     def selected_adapter(self) -> str:
         return (self.cb_adapter.currentData() or "").strip()
@@ -345,6 +459,24 @@ class ManualPage(QWidget):
         (self.rb_dns_auto if status.get("dns_dhcp") else self.rb_dns_static).setChecked(True)
         self.ed_dns1.setText((status.get("dns_primary") or "").strip())
         self.ed_dns2.setText((status.get("dns_secondary") or "").strip())
+        self.ed_ip6.setText((status.get("ipv6_address") or "").strip())
+        pf6 = int(status.get("ipv6_prefix") or 64)
+        self.cb_prefix6.setEditText(f"/{pf6 if 1 <= pf6 <= 128 else 64}")
+        self.ed_gw6.setText((status.get("ipv6_gateway") or "").strip())
+        self.ed_dns6_1.setText((status.get("ipv6_dns_primary") or "").strip())
+        self.ed_dns6_2.setText((status.get("ipv6_dns_secondary") or "").strip())
+        if self.proto_mode == "v6":
+            if status.get("ipv6_address") and not status.get("ipv6_dhcp_enabled", True):
+                self.rb_v6_static.setChecked(True)
+            else:
+                self.rb_v6_auto.setChecked(True)
+            if status.get("ipv6_dns_primary") and not status.get("ipv6_dns_dhcp", True):
+                self.rb_dns6_static.setChecked(True)
+            else:
+                self.rb_dns6_auto.setChecked(True)
+        else:
+            self.rb_v6_keep.setChecked(True)
+            self.rb_dns6_keep.setChecked(True)
         self._clear_errors()
         self._update_enabled()
         self._loading = False
@@ -354,6 +486,10 @@ class ManualPage(QWidget):
         raw_mask = self.cb_mask.currentText().strip()
         vlan_text = self.ed_vlan.text().strip()
         vlan_val: object = int(vlan_text) if vlan_text.isdigit() and int(vlan_text) <= 4094 else (vlan_text or 0)
+        v6_mode = "static" if self.rb_v6_static.isChecked() else ("auto" if self.rb_v6_auto.isChecked() else "keep")
+        v6_dns_mode = "static" if self.rb_dns6_static.isChecked() else ("auto" if self.rb_dns6_auto.isChecked() else "keep")
+        pf6_val, _ = parse_ipv6_prefix(self.cb_prefix6.currentText())
+        raw_pf6: object = pf6_val if pf6_val is not None else self.cb_prefix6.currentText().strip()
         return {
             "id": 0,
             "name": "手動設定",
@@ -366,6 +502,13 @@ class ManualPage(QWidget):
             "dns_primary": self.ed_dns1.text().strip(),
             "dns_secondary": self.ed_dns2.text().strip(),
             "vlan_id": vlan_val,
+            "ipv6_mode": v6_mode,
+            "ipv6_address": self.ed_ip6.text().strip(),
+            "ipv6_prefix": raw_pf6,
+            "ipv6_gateway": self.ed_gw6.text().strip(),
+            "ipv6_dns_mode": v6_dns_mode,
+            "ipv6_dns_primary": self.ed_dns6_1.text().strip(),
+            "ipv6_dns_secondary": self.ed_dns6_2.text().strip(),
         }
 
     # ------------------------------------------------------------------ 互動與驗證
@@ -385,14 +528,30 @@ class ManualPage(QWidget):
     def _update_enabled(self):
         dhcp = self.rb_dhcp.isChecked()
         for k in ("ip_address", "subnet_mask", "gateway"):
-            self.fields[k].setEnabled(not dhcp)
-            if dhcp:
-                self.fields[k].set_error(None)
+            if k in self.fields:
+                self.fields[k].setEnabled(not dhcp)
+                if dhcp:
+                    self.fields[k].set_error(None)
         auto_dns = self.rb_dns_auto.isChecked()
         for k in ("dns_primary", "dns_secondary"):
-            self.fields[k].setEnabled(not auto_dns)
-            if auto_dns:
-                self.fields[k].set_error(None)
+            if k in self.fields:
+                self.fields[k].setEnabled(not auto_dns)
+                if auto_dns:
+                    self.fields[k].set_error(None)
+        if hasattr(self, "rb_v6_static"):
+            v6_static = self.rb_v6_static.isChecked()
+            for k in ("ipv6_address", "ipv6_prefix", "ipv6_gateway"):
+                if k in self.fields:
+                    self.fields[k].setEnabled(v6_static)
+                    if not v6_static:
+                        self.fields[k].set_error(None)
+        if hasattr(self, "rb_dns6_static"):
+            dns6_static = self.rb_dns6_static.isChecked()
+            for k in ("ipv6_dns_primary", "ipv6_dns_secondary"):
+                if k in self.fields:
+                    self.fields[k].setEnabled(dns6_static)
+                    if not dns6_static:
+                        self.fields[k].set_error(None)
 
     def _clear_errors(self):
         for f in self.fields.values():
@@ -415,7 +574,10 @@ class ManualPage(QWidget):
     def _set_busy(self, on: bool, label: str = ""):
         self.busy = on
         for w in (self.cb_adapter, self.btn_read, self.btn_apply, self.btn_dhcp,
-                  self.rb_static, self.rb_dhcp, self.rb_dns_static, self.rb_dns_auto):
+                  self.rb_static, self.rb_dhcp, self.rb_dns_static, self.rb_dns_auto,
+                  self.rb_v6_keep, self.rb_v6_auto, self.rb_v6_static,
+                  self.rb_dns6_keep, self.rb_dns6_auto, self.rb_dns6_static,
+                  self.proto_switch):
             w.setEnabled(not on)
         if on:
             for f in self.fields.values():
@@ -463,6 +625,11 @@ class ManualPage(QWidget):
         errs = validate_profile(profile)
         self._clear_errors()
         if errs:
+            v6_err_keys = {"ipv6_address", "ipv6_prefix", "ipv6_gateway", "ipv6_dns_primary", "ipv6_dns_secondary"}
+            if any(k in v6_err_keys for k in errs) and self.proto_mode != "v6":
+                self.set_proto_mode("v6")
+            elif not any(k in v6_err_keys for k in errs) and self.proto_mode != "v4":
+                self.set_proto_mode("v4")
             for key, msg in errs.items():
                 if key in self.fields:
                     self.fields[key].set_error(msg)

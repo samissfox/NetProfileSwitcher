@@ -307,6 +307,7 @@ class Tag(QLabel):
         "info":    ("#9CC3FF", "#162746", "#24406E"),
         "neutral": (C["text2"], "#1D2638", "#2B364C"),
         "success": (C["success"], C["success_bg"], "#235A3A"),
+        "teal":    ("#5EEAD4", "#102F35", "#1F6068"),
     }
 
     def __init__(self, text="", kind="info", parent=None):
@@ -467,9 +468,18 @@ def short_name(name: str) -> str:
     return s or (name or "").strip()
 
 
-def profile_summary(p: dict) -> tuple[str, int]:
+def profile_summary(p: dict, proto: str = "v4") -> tuple[str, int]:
     """回傳 (第二行文字, vlan)"""
     vlan = int(p.get("vlan_id") or 0)
+    if proto == "v6":
+        mode = (p.get("ipv6_mode") or "keep").strip().lower()
+        if mode == "auto":
+            return "SLAAC / DHCPv6", vlan
+        if mode == "static":
+            ip6 = (p.get("ipv6_address") or "").strip()
+            pf6 = int(p.get("ipv6_prefix") or 64)
+            return (f"{ip6}/{pf6}" if ip6 else "未設定 IPv6"), vlan
+        return "不變更 IPv6", vlan
     if p.get("dhcp_enabled"):
         return "DHCP 自動取得", vlan
     return (p.get("ip_address") or "—"), vlan
@@ -479,6 +489,7 @@ class ProfileTile(QAbstractButton):
     def __init__(self, profile: dict, parent=None):
         super().__init__(parent)
         self.profile = profile
+        self.proto_mode = "v4"
         self.active = False
         self.loading = False
         self._angle = 0
@@ -490,6 +501,12 @@ class ProfileTile(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.set_profile(profile)
+
+    def set_proto_mode(self, mode: str):
+        m = "v6" if mode == "v6" else "v4"
+        if self.proto_mode != m:
+            self.proto_mode = m
+            self.update()
 
     def sizeHint(self):
         return QSize(170, 54)
@@ -509,6 +526,13 @@ class ProfileTile(QAbstractButton):
             d = " , ".join(x for x in (p.get("dns_primary"), p.get("dns_secondary")) if x)
             lines.append(f"DNS：{d or '（不設定）'}")
         lines.append(f"VLAN：{vlan if vlan else '不使用'}")
+        v6_mode = (p.get("ipv6_mode") or "keep").strip().lower()
+        if v6_mode == "auto":
+            lines.append("IPv6：SLAAC / DHCPv6 自動")
+        elif v6_mode == "static":
+            lines.append(f"IPv6：{p.get('ipv6_address') or '—'}/{p.get('ipv6_prefix') or 64}")
+        else:
+            lines.append("IPv6：不變更")
         lines.append(f"快速鍵：Ctrl+{p.get('id')}")
         self.setToolTip("\n".join(lines))
         self.update()
@@ -583,7 +607,7 @@ class ProfileTile(QAbstractButton):
             paint_icon(p, "check", QRectF(self.width() - pad - 12, 12, 12, 12), C["success"])
         # 第二行
         y2 = 31
-        txt, vlan = profile_summary(self.profile)
+        txt, vlan = profile_summary(self.profile, self.proto_mode)
         right = self.width() - pad
         if self.loading:
             txt, vlan = "正在切換…", 0
@@ -597,7 +621,10 @@ class ProfileTile(QAbstractButton):
             p.setFont(pf); p.setPen(QColor("#9DB4DA") if not self.active else qc("success"))
             p.drawText(pr, Qt.AlignmentFlag.AlignCenter, pill)
             right = pr.left() - 6
-        is_ip = not self.profile.get("dhcp_enabled") and not self.loading
+        if self.proto_mode == "v6":
+            is_ip = ((self.profile.get("ipv6_mode") or "keep") == "static") and not self.loading
+        else:
+            is_ip = not self.profile.get("dhcp_enabled") and not self.loading
         f2 = font(11.5, 500, mono=is_ip) if is_ip else font(11.5, 500)
         p.setFont(f2)
         p.setPen(qc("primary_h") if self.loading else (QColor("#BFE9CF") if self.active else qc("muted")))
@@ -831,3 +858,73 @@ class ChevronCombo(QComboBox):
         p = QPainter(self)
         col = C["dim"] if not self.isEnabled() else C["muted"]
         paint_icon(p, "chev_down", QRectF(self.width() - 20, (self.height() - 12) / 2, 12, 12), col)
+
+
+# =============================================================================
+# 方案三：內嵌卡片右側直立分段撥桿（v4 / v6）
+# =============================================================================
+class ProtoSwitch(QWidget):
+    """精簡 28px 寬直立分段開關，內嵌於狀態卡／設定卡右側切換 IPv4 與 IPv6。"""
+
+    protoChanged = Signal(str)  # "v4" | "v6"
+
+    def __init__(self, initial: str = "v4", parent=None):
+        super().__init__(parent)
+        self._mode = "v6" if initial == "v6" else "v4"
+        self.setFixedWidth(28)
+        self.setMinimumHeight(64)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setObjectName("ProtoSwitch")
+        self.setStyleSheet(
+            f"#ProtoSwitch{{background:{C['field']};border:1px solid {C['tile_border']};border-radius:7px;}}"
+        )
+        self.setToolTip("點擊切換顯示／設定 IPv4 或 IPv6")
+
+        from PySide6.QtWidgets import QPushButton, QSizePolicy, QVBoxLayout
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(2)
+
+        self.btn_v4 = QPushButton("v4", self)
+        self.btn_v6 = QPushButton("v6", self)
+        for b, mode in ((self.btn_v4, "v4"), (self.btn_v6, "v6")):
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFont(font(11, 700, mono=True))
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            b.setMinimumHeight(26)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _=False, m=mode: self.set_mode(m, emit=True))
+            lay.addWidget(b, 1)
+
+        self._apply_styles()
+
+    def mode(self) -> str:
+        return self._mode
+
+    def set_mode(self, mode: str, *, emit: bool = False):
+        target = "v6" if mode == "v6" else "v4"
+        changed = target != self._mode
+        self._mode = target
+        self._apply_styles()
+        if emit and changed:
+            self.protoChanged.emit(target)
+
+    def _apply_styles(self):
+        v4_on = self._mode == "v4"
+        base_off = (
+            f"QPushButton{{background:transparent;border:none;border-radius:5px;"
+            f"color:{C['muted']};padding:0;min-height:0;}}"
+            f"QPushButton:hover{{color:{C['text']};background:#1A2438;}}"
+        )
+        v4_style = (
+            f"QPushButton{{background:{C['primary']};border:none;border-radius:5px;"
+            f"color:#FFFFFF;padding:0;min-height:0;font-weight:700;}}"
+            if v4_on else base_off
+        )
+        v6_style = (
+            "QPushButton{background:#0D9488;border:none;border-radius:5px;"
+            "color:#FFFFFF;padding:0;min-height:0;font-weight:700;}"
+            if not v4_on else base_off
+        )
+        self.btn_v4.setStyleSheet(v4_style)
+        self.btn_v6.setStyleSheet(v6_style)

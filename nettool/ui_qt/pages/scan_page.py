@@ -57,7 +57,8 @@ class ScanPage(ToolPage):
 
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
-        self.build_target_row("IPv4 位址或主機名稱")
+        self.proto_mode = "v4"
+        self.build_target_row("IPv4 / IPv6 位址或主機名稱")
         # Port 列
         row = QHBoxLayout(); row.setSpacing(6)
         row.addWidget(field_label("Port", 30))
@@ -149,6 +150,9 @@ class ScanPage(ToolPage):
         self.route_iface = ""
         self._log_pinned_top = False
 
+    def set_proto_mode(self, mode: str):
+        self.proto_mode = "v6" if mode == "v6" else "v4"
+
     def inputs(self):
         return [self.ed_target, self.cb_preset, self.ed_ports, self.sp_timeout, self.sp_conc, self.cb_tnc]
 
@@ -229,7 +233,8 @@ class ScanPage(ToolPage):
         tmo, conc = self.sp_timeout.value(), self.sp_conc.value()
         mode = "tnc" if self.cb_tnc.isChecked() else "connect"
         be = self.ctx.backend
-        return lambda cancel, emit: be.scan_ports(target, ports, tmo, conc, cancel, emit, mode)
+        fam = "ipv6" if (self.proto_mode == "v6" or ":" in target) else "auto"
+        return lambda cancel, emit: be.scan_ports(target, ports, tmo, conc, cancel, emit, mode, family=fam)
 
     # ---- 執行 -------------------------------------------------------------
     def on_start(self):

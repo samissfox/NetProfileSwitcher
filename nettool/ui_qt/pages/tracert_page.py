@@ -19,7 +19,8 @@ class TracertPage(ToolPage):
 
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
-        self.build_target_row("例如 8.8.8.8 或 google.com")
+        self.proto_mode = "v4"
+        self.build_target_row("例如 8.8.8.8、2001:4860:4860::8888 或 google.com")
         row = QHBoxLayout(); row.setSpacing(6)
         row.addWidget(field_label("最多", 30))
         self.sp_hops = spin(1, 64, self.cfg.get("max_hops", 30), " 躍點", 64)
@@ -49,11 +50,15 @@ class TracertPage(ToolPage):
         self.cfg.update(max_hops=self.sp_hops.value(), timeout_ms=self.sp_timeout.value(),
                         resolve=self.cb_resolve.isChecked())
 
+    def set_proto_mode(self, mode: str):
+        self.proto_mode = "v6" if mode == "v6" else "v4"
+
     def build_job(self):
         target = self.ed_target.text().strip()
         hops, tmo, res = self.sp_hops.value(), self.sp_timeout.value(), self.cb_resolve.isChecked()
         be = self.ctx.backend
-        return lambda cancel, emit: be.tracert(target, hops, tmo, res, cancel, emit)
+        fam = "ipv6" if (self.proto_mode == "v6" or ":" in target) else "auto"
+        return lambda cancel, emit: be.tracert(target, hops, tmo, res, cancel, emit, family=fam)
 
     def on_start(self):
         self.hops = self.lost = 0

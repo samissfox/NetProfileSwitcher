@@ -106,9 +106,9 @@ _RANGE_CANDIDATE_RE = re.compile(r"^\d+(?:\.\d+){1,3}\s*[-–~]\s*.+$")
 
 
 def is_ping_range(text: str) -> bool:
-    """判斷輸入是否為網段範圍語法（含 '/' 或 IP 區間連字號，不誤判一般主機名稱）。"""
+    """判斷輸入是否為 IPv4 網段範圍語法（含 '/' 或 IPv4 區間連字號，不誤判 IPv6 或一般主機名稱）。"""
     t = (text or "").strip()
-    if not t:
+    if not t or ":" in t:
         return False
     if "/" in t:
         return True

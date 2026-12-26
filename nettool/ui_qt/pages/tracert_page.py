@@ -2,9 +2,11 @@
 """Tracert 頁：躍點 / 逾時 / 解析主機名，對齊的躍點表。"""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QVBoxLayout
 
 from ..theme import C
+from ..widgets import ProtoSwitch
 from .base import ToolPage, field_label, seg, spin
 
 
@@ -16,10 +18,19 @@ def rtt_txt(v) -> str:
 
 class TracertPage(ToolPage):
     KEY = "tracert"
+    protoChanged = Signal(str)
 
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
         self.proto_mode = "v4"
+        split = QHBoxLayout()
+        split.setContentsMargins(0, 0, 0, 0)
+        split.setSpacing(8)
+        left_box = QVBoxLayout()
+        left_box.setContentsMargins(0, 0, 0, 0)
+        left_box.setSpacing(6)
+        orig_form_l = self.form_l
+        self.form_l = left_box
         self.build_target_row("例如 8.8.8.8、2001:4860:4860::8888 或 google.com")
         row = QHBoxLayout(); row.setSpacing(6)
         row.addWidget(field_label("最多", 30))
@@ -37,14 +48,24 @@ class TracertPage(ToolPage):
         self.cb_resolve.setChecked(bool(self.cfg.get("resolve")))
         row.addWidget(self.cb_resolve)
         row.addStretch(1)
-        self.form_l.addLayout(row)
+        left_box.addLayout(row)
+        self.proto_switch = ProtoSwitch("v4", self.form)
+        self.proto_switch.protoChanged.connect(self._on_proto_switch)
+        split.addLayout(left_box, 1)
+        split.addWidget(self.proto_switch)
+        orig_form_l.addLayout(split)
+        self.form_l = orig_form_l
         self.build_output([("hops", "躍點"), ("lost", "逾時躍點"), ("last", "最後延遲"),
                            ("state", "狀態")],
                           "按「開始」追蹤路由；點位址可複製")
         self.hops = 0
 
+    def _on_proto_switch(self, mode: str):
+        self.set_proto_mode(mode)
+        self.protoChanged.emit(self.proto_mode)
+
     def inputs(self):
-        return [self.ed_target, self.sp_hops, self.sp_timeout, self.cb_resolve]
+        return [self.ed_target, self.sp_hops, self.sp_timeout, self.cb_resolve, self.proto_switch]
 
     def save_inputs(self):
         self.cfg.update(max_hops=self.sp_hops.value(), timeout_ms=self.sp_timeout.value(),
@@ -52,6 +73,11 @@ class TracertPage(ToolPage):
 
     def set_proto_mode(self, mode: str):
         self.proto_mode = "v6" if mode == "v6" else "v4"
+        self.proto_switch.set_mode(self.proto_mode, emit=False)
+        if self.proto_mode == "v6":
+            self.ed_target.setPlaceholderText("例如 2001:4860:4860::8888、fe80::1 或主機名稱")
+        else:
+            self.ed_target.setPlaceholderText("例如 8.8.8.8、192.168.50.1 或 google.com")
 
     def build_job(self):
         target = self.ed_target.text().strip()

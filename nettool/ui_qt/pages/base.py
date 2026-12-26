@@ -368,16 +368,37 @@ class ToolPage(QWidget):
         m = self.fill_menu
         m.clear()
         st = self.ctx.get_status() or {}
+        is_v6 = getattr(self, "proto_mode", "v4") == "v6"
         any_live = False
-        for label, key in (("目前網卡 IP", "ip_address"), ("預設閘道", "gateway"),
-                           ("主 DNS", "dns_primary"), ("次 DNS", "dns_secondary")):
-            v = st.get(key)
+        if is_v6:
+            ip6 = (st.get("ipv6_address") or "").strip()
+            ll6 = (st.get("ipv6_link_local") or "").strip()
+            gw6 = (st.get("ipv6_gateway") or "").strip()
+            d6_1 = (st.get("ipv6_dns_primary") or "").strip()
+            d6_2 = (st.get("ipv6_dns_secondary") or "").strip()
+            items = [
+                ("目前網卡 IPv6", ip6),
+                ("本機 Link-Local", ll6 if ll6 and ll6 != ip6 else ""),
+                ("IPv6 預設閘道", gw6),
+                ("主 IPv6 DNS", d6_1),
+                ("次 IPv6 DNS", d6_2),
+            ]
+            empty_msg = "（目前網卡無 IPv6 位址／閘道／DNS）"
+        else:
+            items = [
+                ("目前網卡 IP", (st.get("ip_address") or "").strip()),
+                ("預設閘道", (st.get("gateway") or "").strip()),
+                ("主 DNS", (st.get("dns_primary") or "").strip()),
+                ("次 DNS", (st.get("dns_secondary") or "").strip()),
+            ]
+            empty_msg = "（尚未讀取網卡狀態）"
+        for label, v in items:
             if v:
                 a = m.addAction(f"{label}　{v}")
                 a.triggered.connect(lambda _=False, x=v: self.set_target(x))
                 any_live = True
         if not any_live:
-            a = m.addAction("（尚未讀取網卡狀態）"); a.setEnabled(False)
+            a = m.addAction(empty_msg); a.setEnabled(False)
         rec = self.ctx.tools.get("recent_targets") or []
         if rec:
             m.addSeparator()

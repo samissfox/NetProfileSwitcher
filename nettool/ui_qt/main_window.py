@@ -185,8 +185,15 @@ class MainWindow(QWidget):
             pg = self.tool_pages[i - 2]
             if not pg.running:
                 pg.ed_target.setFocus()
-                if not pg.ed_target.text() and self.status.get("gateway") and i != 3:
-                    pg.ed_target.setPlaceholderText(f"例如 {self.status['gateway']}（可按「帶入」）")
+                if not pg.ed_target.text() and i != 3:
+                    if self.proto_mode == "v6":
+                        hint_ip = (self.status.get("ipv6_gateway")
+                                   or self.status.get("ipv6_address")
+                                   or self.status.get("ipv6_link_local"))
+                    else:
+                        hint_ip = self.status.get("gateway")
+                    if hint_ip:
+                        pg.ed_target.setPlaceholderText(f"例如 {hint_ip}（可按「帶入」）")
         if hasattr(self, "dock"):
             self._sync_size()
         if save and self.settings.get("last_tab") != i:

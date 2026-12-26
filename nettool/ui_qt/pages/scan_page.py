@@ -2,13 +2,13 @@
 """Port 掃描頁：預設組合 / 自訂範圍、逾時、併發上限；預設只列出開放的 Port。"""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
 
 from ..net_tools import COMMON_PORTS, TNC_MAX_PORTS
 from ..theme import C, font
 from ..validators import parse_ports, validate_host, validate_ports
-from ..widgets import ChevronCombo
+from ..widgets import ChevronCombo, ProtoSwitch
 from .base import LogView, ToolPage, field_label, seg, spin
 
 PRESETS = [
@@ -54,10 +54,19 @@ Combo = ChevronCombo
 class ScanPage(ToolPage):
     KEY = "scan"
     POLL_MS = 80
+    protoChanged = Signal(str)
 
     def __init__(self, ctx, parent=None):
         super().__init__(ctx, parent)
         self.proto_mode = "v4"
+        split = QHBoxLayout()
+        split.setContentsMargins(0, 0, 0, 0)
+        split.setSpacing(8)
+        left_box = QVBoxLayout()
+        left_box.setContentsMargins(0, 0, 0, 0)
+        left_box.setSpacing(6)
+        orig_form_l = self.form_l
+        self.form_l = left_box
         self.build_target_row("IPv4 / IPv6 位址或主機名稱")
         # Port 列
         row = QHBoxLayout(); row.setSpacing(6)
@@ -65,13 +74,13 @@ class ScanPage(ToolPage):
         self.cb_preset = Combo(); self.cb_preset.setProperty("compact", True)
         for key, label, _ in PRESETS:
             self.cb_preset.addItem(label, key)
-        self.cb_preset.setFixedWidth(124)
+        self.cb_preset.setFixedWidth(120)
         row.addWidget(self.cb_preset)
         self.ed_ports = QLineEdit(); self.ed_ports.setProperty("compact", True)
         self.ed_ports.setFont(font(12, 500, mono=True))
         self.ed_ports.setPlaceholderText("22,80,443,8000-8100")
         row.addWidget(self.ed_ports, 1)
-        self.form_l.addLayout(row)
+        left_box.addLayout(row)
         # 參數列
         row2 = QHBoxLayout(); row2.setSpacing(6)
         row2.addWidget(field_label("逾時", 30))
@@ -86,7 +95,7 @@ class ScanPage(ToolPage):
         self.lbl_count = QLabel(""); self.lbl_count.setProperty("role", "dim")
         row2.addSpacing(4)
         row2.addWidget(self.lbl_count, 1)
-        self.form_l.addLayout(row2)
+        left_box.addLayout(row2)
         row3 = QHBoxLayout(); row3.setSpacing(6)
         self.cb_tnc = QCheckBox("Test-NetConnection -Port")
         self.cb_tnc.setObjectName("BtnTnc")
@@ -101,7 +110,13 @@ class ScanPage(ToolPage):
         self.lbl_tnc.setProperty("role", "dim")
         row3.addWidget(self.lbl_tnc)
         row3.addStretch(1)
-        self.form_l.addLayout(row3)
+        left_box.addLayout(row3)
+        self.proto_switch = ProtoSwitch("v4", self.form)
+        self.proto_switch.protoChanged.connect(self._on_proto_switch)
+        split.addLayout(left_box, 1)
+        split.addWidget(self.proto_switch)
+        orig_form_l.addLayout(split)
+        self.form_l = orig_form_l
         self.sp_conc.setEnabled(not self.cb_tnc.isChecked())
 
         self.build_output([("pct", "進度"), ("open", "開放"), ("closed", "關閉"), ("filtered", "過濾")],
@@ -150,11 +165,20 @@ class ScanPage(ToolPage):
         self.route_iface = ""
         self._log_pinned_top = False
 
+    def _on_proto_switch(self, mode: str):
+        self.set_proto_mode(mode)
+        self.protoChanged.emit(self.proto_mode)
+
     def set_proto_mode(self, mode: str):
         self.proto_mode = "v6" if mode == "v6" else "v4"
+        self.proto_switch.set_mode(self.proto_mode, emit=False)
+        if self.proto_mode == "v6":
+            self.ed_target.setPlaceholderText("例如 2001:db8::1、fe80::1 或主機名稱")
+        else:
+            self.ed_target.setPlaceholderText("IPv4 位址或主機名稱")
 
     def inputs(self):
-        return [self.ed_target, self.cb_preset, self.ed_ports, self.sp_timeout, self.sp_conc, self.cb_tnc]
+        return [self.ed_target, self.cb_preset, self.ed_ports, self.sp_timeout, self.sp_conc, self.cb_tnc, self.proto_switch]
 
     def _set_running_ui(self, on):
         super()._set_running_ui(on)

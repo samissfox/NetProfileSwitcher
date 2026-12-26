@@ -156,17 +156,20 @@ class PingPage(ToolPage):
         txt = self.ed_target.text()
         range_mode = is_ping_range(txt)
         ndp_mode = is_ipv6_ndp_target(txt)
-        if ndp_mode:
-            self.lbl_range_hint.setText("IPv6 鄰居探索模式：ICMPv6 Multicast (ff02::1) + Windows NDP 鄰居快取 + OUI 廠牌")
+        cont = self.cb_cont.isChecked()
+        if ndp_mode and cont:
+            self.lbl_range_hint.setText("IPv6 連續 Ping 模式：持續送出 ICMPv6 封包直到按「停止」")
+        elif ndp_mode:
+            self.lbl_range_hint.setText("IPv6 鄰居探索模式：ICMPv6 Multicast + NDP 鄰居快取 + OUI（勾選「連續」改為持續 Ping）")
         else:
             self.lbl_range_hint.setText(
                 f"同網段快速輪詢模式：{SWEEP_CONCURRENCY} 並發 · {SWEEP_TIMEOUT_MS}ms 逾時 · ICMP + ARP 混合探測"
             )
-        special = range_mode or ndp_mode
-        self.lbl_range_hint.setVisible(special)
-        self.cb_cont.setEnabled(not special)
+        self.lbl_range_hint.setVisible(range_mode or ndp_mode)
+        # 僅 IPv4 C 網段範圍掃描停用「連續」；所有 IPv6（含 ff02::1）均可自由勾選連續 Ping
+        self.cb_cont.setEnabled(not range_mode)
         self.sp_timeout.setEnabled(not range_mode)
-        self.sp_count.setEnabled((not special) and (not self.cb_cont.isChecked()))
+        self.sp_count.setEnabled((not range_mode) and (not ndp_mode) and (not cont))
 
     def _set_running_ui(self, on):
         super()._set_running_ui(on)
@@ -186,16 +189,6 @@ class PingPage(ToolPage):
             act_ndp = self.fill_menu.addAction("IPv6 同網段鄰居探索　ff02::1")
             act_ndp.triggered.connect(lambda _=False: self.set_target("ff02::1"))
             extra_actions.append(act_ndp)
-            gw6 = (st.get("ipv6_gateway") or "").strip()
-            if is_ipv6(gw6, allow_zone=True):
-                act_gw6 = self.fill_menu.addAction(f"IPv6 預設閘道　{gw6}")
-                act_gw6.triggered.connect(lambda _=False, x=gw6: self.set_target(x))
-                extra_actions.append(act_gw6)
-            ip6 = (st.get("ipv6_address") or "").strip()
-            if is_ipv6(ip6, allow_zone=True):
-                act_ip6 = self.fill_menu.addAction(f"本機 IPv6 位址　{ip6}")
-                act_ip6.triggered.connect(lambda _=False, x=ip6: self.set_target(x))
-                extra_actions.append(act_ip6)
         else:
             ip = (st.get("ip_address") or "").strip()
             if is_ipv4(ip):
@@ -232,7 +225,7 @@ class PingPage(ToolPage):
     def build_job(self):
         target = self.ed_target.text().strip()
         be = self.ctx.backend
-        if is_ipv6_ndp_target(target):
+        if is_ipv6_ndp_target(target) and not self.cb_cont.isChecked():
             self._next_sweep = True
             self._next_ndp = True
             self._next_sweep_total = 0
@@ -252,8 +245,9 @@ class PingPage(ToolPage):
         count = 0 if self.cb_cont.isChecked() else self.sp_count.value()
         timeout = self.sp_timeout.value()
         self.count = count
-        fam = "ipv6" if (self.proto_mode == "v6" or is_ipv6(target, allow_zone=True)) else "auto"
-        return lambda cancel, emit: be.ping(target, count, timeout, cancel, emit, family=fam)
+        ping_target = "ff02::1" if target.lower() == "ndp" else target
+        fam = "ipv6" if (self.proto_mode == "v6" or is_ipv6(ping_target, allow_zone=True)) else "auto"
+        return lambda cancel, emit: be.ping(ping_target, count, timeout, cancel, emit, family=fam)
 
     def on_start(self):
         c = self.count

@@ -697,16 +697,51 @@ class IPv6AndQuickTerminalTest(unittest.TestCase):
         self.assertEqual(st["ipv6_address"], "2001:db8:88::50")
         self.assertEqual(st["ipv6_dns_primary"], "2001:4860:4860::8888")
 
-        # Ping 頁 IPv6 NDP 鄰居探測（ff02::1）含離線 OUI 廠牌辨識
+        # Ping 頁 IPv6 NDP 鄰居探測（ff02::1）含離線 OUI 廠牌辨識與「連續」可勾選
         win.set_tab(2, save=False)
         pg = win.tool_pages[0]
         pg.ed_target.setText("ff02::1")
+        self.assertTrue(pg.cb_cont.isEnabled(), "IPv6 ff02::1 應允許勾選連續")
+        pg.cb_cont.setChecked(False)
         pg.start()
         self._pump(0.5)
         out_txt = pg.log.toPlainText()
         self.assertIn("NDP", out_txt)
         self.assertIn("Hikvision", out_txt)
         self.assertIn("Zyxel", out_txt)
+
+        # IPv6 勾選「連續」對 ff02::1 與單一 IPv6 位址皆可啟動持續 Ping（count=0）
+        pg.cb_cont.setChecked(True)
+        self.assertTrue(pg.cb_cont.isEnabled())
+        self.assertFalse(pg.sp_count.isEnabled())
+        pg.start()
+        self._pump(0.2)
+        self.assertTrue(pg.running)
+        self.assertEqual(pg.count, 0)
+        pg.stop()
+        pg.ed_target.setText("2001:db8:50::250")
+        self.assertTrue(pg.cb_cont.isEnabled())
+
+        # Ping / Tracert / Port 掃描三頁於 v6 模式的自動帶入選單皆須帶出 IPv6 IP、Link-Local、閘道與 DNS
+        for idx, page in enumerate(win.tool_pages):
+            page._populate_fill()
+            texts = [a.text() for a in page.fill_menu.actions() if a.text()]
+            joined = "\n".join(texts)
+            self.assertIn("2001:db8:88::50", joined, f"分頁 {idx} 缺少目前網卡 IPv6")
+            self.assertIn("fe80::a1b2:c3ff:fe4d:5e6f", joined, f"分頁 {idx} 缺少 Link-Local IPv6")
+            self.assertIn("fe80::1", joined, f"分頁 {idx} 缺少 IPv6 閘道")
+            self.assertIn("2001:4860:4860::8888", joined, f"分頁 {idx} 缺少主 IPv6 DNS")
+            self.assertIn("2606:4700:4700::1111", joined, f"分頁 {idx} 缺少次 IPv6 DNS")
+            self.assertNotIn("目前網卡 IP　", joined, f"分頁 {idx} 在 v6 模式不應混入 IPv4 項目")
+
+        # 驗證 Tracert / Scan 內建的方案三側邊撥桿切回 v4 後同步全站並帶回 IPv4 選單
+        win.tool_pages[1].proto_switch.set_mode("v4", emit=True)
+        APP.processEvents()
+        self.assertEqual(win.proto_mode, "v4")
+        self.assertEqual(win.tool_pages[2].proto_switch.mode(), "v4")
+        win.tool_pages[2]._populate_fill()
+        v4_joined = "\n".join(a.text() for a in win.tool_pages[2].fill_menu.actions() if a.text())
+        self.assertIn("目前網卡 IP　", v4_joined)
         win.close()
 
     def test_profile_dialog_ipv6_edit_and_save(self):

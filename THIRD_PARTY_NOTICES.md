@@ -10,9 +10,9 @@ This software incorporates or depends on the following third-party software and 
 
 - **Project**: PySide6 / Shiboken6 / Qt 6 (`PySide6-Essentials`)
 - **Copyright**: The Qt Company Ltd. and contributors
-- **License**: GNU Lesser General Public License v3.0 (LGPL-3.0)
+- **License**: GNU Lesser General Public License v3.0 (LGPL-3.0) — https://www.gnu.org/licenses/lgpl-3.0.txt
 - **Website**: https://www.qt.io/qt-for-python
-- **Notes**: Used as the desktop GUI framework under `nettool/ui_qt/`. In accordance with LGPL-3.0, complete source code and build scripts (`build.ps1`) are provided so users may relink or replace Qt / PySide6 libraries, and portable `--onedir` distributions keep Qt shared libraries replaceable.
+- **Notes**: Used as the desktop GUI framework under `nettool/ui_qt/`. In accordance with LGPL-3.0 (https://www.gnu.org/licenses/lgpl-3.0.txt), complete source code and build scripts (`build.ps1`) are provided so users may relink or replace Qt / PySide6 libraries, and portable `--onedir` distributions keep Qt shared libraries externally replaceable.
 
 ## 2. Rust Core Crates (`rust/nettool_core`)
 

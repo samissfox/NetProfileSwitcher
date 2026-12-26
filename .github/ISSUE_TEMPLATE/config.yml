@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Releases / 下載最新版本
+    url: https://github.com/samissfox/NetProfileSwitcher/releases
+    about: 下載最新版單檔執行檔或可攜式 ZIP / Download the latest Windows binaries

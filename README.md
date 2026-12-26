@@ -156,6 +156,12 @@ NetProfileSwitcher/
 
 ---
 
+### 問題回報與回饋
+
+若遇到網卡／VLAN 相容性問題、程式錯誤、功能建議，或希望內建新的弱電／網通廠牌 OUI 前綴，歡迎透過 **[GitHub Issues](https://github.com/samissfox/NetProfileSwitcher/issues)** 提交回報（請附上版本號、Windows 版本與必要的 `nettool.log` 片段，切勿張貼真實公開 IP 或機敏資訊）。完整版本異動紀錄請參閱 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
 ### 授權條款
 
 本專案採用 **[MIT License](LICENSE)** 授權。第三方套件（PySide6 / Qt 6 LGPL-3.0、Rust Crates）與官方 IEEE OUI 資料庫來源聲明請參閱 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
@@ -204,6 +210,10 @@ NetProfileSwitcher/
 
 ### Quick Start
 
+#### 1. Prebuilt Binaries (Recommended)
+Download either the standalone **`NetProfileSwitcher.exe`** or the LGPL-friendly portable **`NetProfileSwitcher-v4.00-win64-portable.zip`** from **[Releases](https://github.com/samissfox/NetProfileSwitcher/releases)** and place it in any folder. Configuration (`config.json`) and logs (`nettool.log`) are created alongside the executable.
+
+#### 2. Build & Run from Source
 ```powershell
 pip install -r requirements.txt maturin
 
@@ -245,6 +255,10 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 # Sign with a commercial/corporate PFX certificate
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -CertPath .\codesign.pfx -CertPassword "your-password"
 ```
+
+### Feedback & Support
+
+Found a bug, NIC/VLAN driver quirk, feature idea, or missing hardware OUI prefix? Please open an issue at **[GitHub Issues](https://github.com/samissfox/NetProfileSwitcher/issues)** (include your app version, Windows build, and relevant `nettool.log` excerpts without sensitive data). See [CHANGELOG.md](CHANGELOG.md) for full release history.
 
 ### License
 

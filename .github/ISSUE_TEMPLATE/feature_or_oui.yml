@@ -1,0 +1,17 @@
+name: 功能建議或補充 OUI 廠牌 / Feature Request or OUI Addition
+description: 提出新功能構想、改善建議，或補充設備 MAC 前 6 碼廠牌名稱 / Suggest a feature or missing OUI vendor
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 需求說明 / Summary
+      placeholder: 請描述您希望新增的功能、改善的流程，或希望補充的設備 OUI 前 6 碼與品牌名稱（例如：C0-56-E3 -> Hikvision）
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: 現場使用情境（選填）/ Field Use Case (Optional)
+      placeholder: 例如：弱電監控開通、機房多網段切換、IPv6 除錯等

@@ -1,0 +1,39 @@
+name: Bug 回報 / Bug Report
+description: 回報程式異常、網卡或 VLAN 驅動相容性問題 / Report a bug or NIC/VLAN compatibility issue
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感謝回報！請盡量填寫以下資訊以協助快速重現與修復（貼上 log 前請移除敏感資訊）。
+        Thank you for reporting! Please avoid sharing sensitive credentials or private network secrets.
+  - type: input
+    id: version
+    attributes:
+      label: 軟體版本 / App Version
+      placeholder: "例如：v4.00 (單檔 .exe / 可攜 .zip / 原始碼)"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows 版本與網卡型號 / Windows Version & NIC Model
+      placeholder: "例如：Windows 11 24H2 / Intel I219-V / Realtek PCIe GbE"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 問題描述與重現步驟 / Description & Steps to Reproduce
+      placeholder: |
+        1. 點擊 ...
+        2. 預期結果：...
+        3. 實際結果：...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 錯誤訊息或 nettool.log 片段（選填）/ Error Message or Log Snippet (Optional)
+      render: text

@@ -560,5 +560,178 @@ class PingRangeAndSweepTest(unittest.TestCase):
         self.assertEqual(hosts[0]["ttl"], 128)
 
 
+class IPv6CoreTest(unittest.TestCase):
+    def test_ipv6_validators_and_parity(self):
+        self.assertTrue(validators.is_ipv6("2001:db8:10::50"))
+        self.assertTrue(validators.is_ipv6("fe80::1"))
+        self.assertFalse(validators.is_ipv6("192.168.1.1"))
+        self.assertFalse(validators.is_ipv6("2001:db8::zzzz"))
+        self.assertEqual(validators.normalize_ipv6("2001:0db8:0050:0000::0250"), "2001:db8:50::250")
+        self.assertEqual(validators.parse_ipv6_prefix("/64"), (64, None))
+        self.assertEqual(validators.parse_ipv6_prefix("128"), (128, None))
+        self.assertIsNone(validators.parse_ipv6_prefix("129")[0])
+        self.assertTrue(ui_validators.is_ipv6_ndp_target("ff02::1"))
+        self.assertTrue(ui_validators.is_ipv6_ndp_target("NDP"))
+        self.assertFalse(ui_validators.is_ipv6_ndp_target("2001:db8::1"))
+        self.assertIsNone(ui_validators.validate_ping_target("ff02::1"))
+        self.assertIsNone(ui_validators.validate_ping_target("2001:4860:4860::8888"))
+        self.assertIsNone(ui_validators.validate_host("2001:db8::1"))
+
+        bad_cases = [
+            {"ipv6_mode": "static", "ipv6_address": "::1", "ipv6_prefix": 64},
+            {"ipv6_mode": "static", "ipv6_address": "::", "ipv6_prefix": 64},
+            {"ipv6_mode": "static", "ipv6_address": "ff02::1", "ipv6_prefix": 64},
+            {"ipv6_mode": "static", "ipv6_address": "2001:db8::10", "ipv6_prefix": 0},
+            {"ipv6_mode": "static", "ipv6_address": "2001:db8::10", "ipv6_prefix": 64, "ipv6_gateway": "2001:db8::10"},
+            {"ipv6_dns_mode": "static", "ipv6_dns_primary": "", "ipv6_dns_secondary": "2606:4700:4700::1111"},
+        ]
+        for extra in bad_cases:
+            data = {
+                "name": "IPv6 測試",
+                "adapter_name": "Ethernet",
+                "dhcp_enabled": True,
+                "dns_dhcp": True,
+                "vlan_id": 0,
+                **extra,
+            }
+            core_errs = validators.validate_profile_dict(data)
+            ui_errs = ui_validators.validate_profile(data)
+            self.assertTrue(core_errs, f"預期攔截：{extra}")
+            self.assertEqual(set(core_errs.keys()), set(ui_errs.keys()), f"驗證欄位不同步：{extra}")
+
+        good = {
+            "name": "雙堆疊",
+            "adapter_name": "Ethernet",
+            "dhcp_enabled": True,
+            "dns_dhcp": True,
+            "vlan_id": 0,
+            "ipv6_mode": "static",
+            "ipv6_address": "2001:db8:10::50",
+            "ipv6_prefix": 64,
+            "ipv6_gateway": "fe80::1",
+            "ipv6_dns_mode": "static",
+            "ipv6_dns_primary": "2001:4860:4860::8888",
+            "ipv6_dns_secondary": "2606:4700:4700::1111",
+        }
+        self.assertEqual(validators.validate_profile_dict(good), {})
+        self.assertEqual(ui_validators.validate_profile(good), {})
+
+    def test_backward_compat_config_and_matcher_ipv6(self):
+        legacy_profile = models.Profile.from_dict({
+            "id": 1, "name": "舊版組別", "adapter_name": "Ethernet",
+            "dhcp_enabled": False, "ip_address": "192.168.1.50", "subnet_mask": "255.255.255.0",
+        })
+        self.assertEqual(legacy_profile.ipv6_mode, "keep")
+        self.assertEqual(legacy_profile.ipv6_dns_mode, "keep")
+        self.assertEqual(legacy_profile.ipv6_prefix, 64)
+        self.assertEqual(models.AppConfig.from_dict({"profiles": []}).ip_view_mode, "v4")
+
+        snap = models.AdapterSnapshot(
+            name="Ethernet", description="Test NIC", status="Up", mac="00-11-22-33-44-55",
+            dhcp_enabled=False, ip_address="192.168.1.50", subnet_mask="255.255.255.0",
+            gateway="", dns_dhcp=True, dns_servers=[], vlan_id=0, vlan_supported=True,
+            ipv6_dhcp_enabled=False, ipv6_address="2001:db8:50::250",
+            ipv6_prefix=64, ipv6_gateway="fe80::1",
+            ipv6_dns_dhcp=False, ipv6_dns_servers=["2001:4860:4860::8888"],
+        )
+        # ipv6_mode=keep 應忽略 IPv6 差異
+        self.assertTrue(matcher.snapshot_matches(snap, legacy_profile))
+
+        # ipv6_mode=static 比對正規化後應一致
+        p_v6 = _make_profile(
+            id=2, name="靜態v6", adapter_name="Ethernet",
+            dhcp_enabled=False, ip_address="192.168.1.50", subnet_mask="255.255.255.0",
+            gateway="", dns_dhcp=True, dns_primary="", dns_secondary="", vlan_id=0,
+            ipv6_mode="static", ipv6_address="2001:0db8:0050::0250",
+            ipv6_prefix=64, ipv6_gateway="fe80:0::1",
+            ipv6_dns_mode="static", ipv6_dns_primary="2001:4860:4860::8888",
+        )
+        self.assertTrue(matcher.snapshot_matches(snap, p_v6))
+
+        p_v6_diff = _make_profile(
+            id=3, name="不同v6", adapter_name="Ethernet",
+            dhcp_enabled=False, ip_address="192.168.1.50", subnet_mask="255.255.255.0",
+            gateway="", dns_dhcp=True, dns_primary="", dns_secondary="", vlan_id=0,
+            ipv6_mode="static", ipv6_address="2001:db8:99::1", ipv6_prefix=64,
+        )
+        self.assertFalse(matcher.snapshot_matches(snap, p_v6_diff))
+        reasons = matcher.mismatch_reasons(snap, p_v6_diff)
+        self.assertTrue(any("IPv6" in r for r in reasons))
+
+    def test_network_apply_profile_ipv6_keep_and_static(self):
+        before = models.AdapterSnapshot(
+            name="Ethernet", description="Test NIC", status="Up", mac="00-11-22-33-44-55",
+            dhcp_enabled=True, ip_address="192.168.1.20", subnet_mask="255.255.255.0",
+            gateway="", dns_dhcp=True, dns_servers=[], vlan_id=0, vlan_supported=True,
+            ipv6_dhcp_enabled=True,
+        )
+        p_keep = _make_profile(
+            id=1, name="僅v4", adapter_name="Ethernet",
+            dhcp_enabled=True, dns_dhcp=True, vlan_id=0,
+            ipv6_mode="keep", ipv6_dns_mode="keep",
+        )
+        with (
+            mock.patch.object(network, "read_adapter", return_value=before),
+            mock.patch.object(network, "_set_ip") as m_v4,
+            mock.patch.object(network, "_set_dns") as m_dns4,
+            mock.patch.object(network, "_set_ipv6") as m_v6,
+            mock.patch.object(network, "_set_dns6") as m_dns6,
+            mock.patch.object(network, "set_vlan", return_value=(True, "")),
+            mock.patch.object(network.time, "sleep"),
+        ):
+            network.apply_profile(p_keep)
+            m_v4.assert_not_called()
+            m_dns4.assert_not_called()
+            m_v6.assert_not_called()
+            m_dns6.assert_not_called()
+
+        p_static6 = _make_profile(
+            id=2, name="靜態v6", adapter_name="Ethernet",
+            dhcp_enabled=True, dns_dhcp=True, vlan_id=0,
+            ipv6_mode="static", ipv6_address="2001:db8:10::50", ipv6_prefix=64, ipv6_gateway="fe80::1",
+            ipv6_dns_mode="static", ipv6_dns_primary="2001:4860:4860::8888",
+        )
+        with (
+            mock.patch.object(network, "read_adapter", return_value=before),
+            mock.patch.object(network, "_set_ipv6") as m_v6,
+            mock.patch.object(network, "_set_dns6") as m_dns6,
+            mock.patch.object(network, "set_vlan", return_value=(True, "")),
+            mock.patch.object(network.time, "sleep"),
+        ):
+            network.apply_profile(p_static6)
+            m_v6.assert_called_once_with(p_static6, "Ethernet")
+            m_dns6.assert_called_once_with(p_static6, "Ethernet")
+
+    def test_ipv6_ping_and_tracert_parsers(self):
+        # Windows ping -6 回應不含 bytes= 與 TTL=
+        r_en = net_tools.parse_ping_output("Reply from 2001:4860:4860::8888: time=12ms", 1, "2001:4860:4860::8888")
+        self.assertEqual(r_en["type"], "reply")
+        self.assertEqual(r_en["time_ms"], 12.0)
+        self.assertIsNone(r_en["ttl"])
+        r_zh = net_tools.parse_ping_output("回覆自 fe80::1%12: 時間<1ms", 2, "fe80::1")
+        self.assertEqual(r_zh["type"], "reply")
+        self.assertEqual(r_zh["time_ms"], 0.0)
+        self.assertIsNone(r_zh["ttl"])
+
+        # Windows tracert -6 解析
+        h1 = net_tools.parse_tracert_line("  1    <1 ms    <1 ms    <1 ms  fe80::1")
+        self.assertEqual((h1["hop"], h1["ip"], h1["host"]), (1, "fe80::1", ""))
+        h2 = net_tools.parse_tracert_line("  2     5 ms     4 ms     5 ms  dns.google [2001:4860:4860::8888]")
+        self.assertEqual((h2["hop"], h2["ip"], h2["host"]), (2, "2001:4860:4860::8888", "dns.google"))
+
+    def test_rust_ipv6_neighbors_query_readonly(self):
+        import sys
+        import nettool_core
+
+        if sys.platform != "win32":
+            self.skipTest("Windows-only Win32 NDP test")
+        rows = nettool_core.query_ipv6_neighbors_win32()
+        self.assertIsInstance(rows, list)
+        for row in rows:
+            self.assertIn("ip", row)
+            self.assertIn("mac", row)
+            self.assertIn("vendor", row)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

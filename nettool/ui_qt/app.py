@@ -14,7 +14,7 @@ import os
 import sys
 from typing import Optional
 
-APP_VERSION = "4.00"
+APP_VERSION = "4.10"
 APP_AUTHOR = "魏栗子"
 
 

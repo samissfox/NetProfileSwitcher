@@ -508,11 +508,11 @@ class DockBlockedByToolTest(unittest.TestCase):
 
         import nettool_core
 
-        self.assertEqual(__version__, "4.00")
-        self.assertEqual(APP_VERSION, "4.00")
-        self.assertEqual(nettool_core.core_version(), "4.0.0")
+        self.assertEqual(__version__, "4.10")
+        self.assertEqual(APP_VERSION, "4.10")
+        self.assertEqual(nettool_core.core_version(), "4.1.0")
         win = MainWindow(MockBackend(apply_delay=0, tool_speed=1.0))
-        self.assertEqual(win.version, "4.00")
+        self.assertEqual(win.version, "4.10")
         win.show(); win.refresh(sync=True)
         APP.processEvents()
         # 驗證警告列顯示時，狀態卡各列文字高度不被壓縮裁切
@@ -625,6 +625,111 @@ class ManualPageTest(unittest.TestCase):
         self.assertFalse(win._auto_timer.isActive())
         self.assertFalse(win.settings["auto_refresh"])
         win.close()
+
+
+class IPv6AndQuickTerminalTest(unittest.TestCase):
+    def _pump(self, sec: float = 0.25):
+        import time
+        end = time.monotonic() + sec
+        while time.monotonic() < end:
+            APP.processEvents()
+            time.sleep(0.01)
+
+    def test_option_c_proto_switch_and_quick_terminals(self):
+        from unittest import mock
+        from nettool.ui_qt import main_window as mw_mod
+        from nettool.ui_qt.main_window import MainWindow
+        from nettool.ui_qt.theme import PANEL_W, qss
+
+        APP.setStyleSheet(qss())
+        be = MockBackend(apply_delay=0, tool_speed=1.0)
+        win = MainWindow(be)
+        win.show()
+        win.refresh(sync=True)
+        APP.processEvents()
+
+        # 預設 v4 模式，寬度維持精確 PANEL_W，且 CMD / PS 按鈕存在於標題列內
+        self.assertEqual(win.width(), PANEL_W)
+        self.assertEqual(win.proto_mode, "v4")
+        self.assertEqual(win.proto_badge.text(), "IPv4")
+        self.assertEqual(win.btn_cmd.text(), "CMD")
+        self.assertEqual(win.btn_ps.text(), "PS")
+        self.assertLessEqual(win.btn_ps.geometry().right(), PANEL_W)
+
+        # 測試快速開啟 CMD 與 PowerShell 按鈕
+        launched = []
+        with mock.patch.object(mw_mod, "launch_terminal", side_effect=lambda k: launched.append(k)):
+            win.btn_cmd.click()
+            win.btn_ps.click()
+        self.assertEqual(launched, ["cmd", "powershell"])
+
+        # 切換至 IPv6 模式：寬度不變、跨頁同步、顯示雙堆疊 IPv6 資訊且無裁切
+        win.set_proto_mode("v6", save=True)
+        APP.processEvents()
+        self.assertEqual(win.width(), PANEL_W)
+        self.assertEqual(win.proto_badge.text(), "IPv6")
+        self.assertEqual(win.settings.get("ip_view_mode"), "v6")
+        self.assertEqual(win.manual_page.proto_switch.mode(), "v6")
+        self.assertEqual(win.tool_pages[0].proto_switch.mode(), "v6")
+        self.assertIn("2001:db8:50::250/64", win.val_ip.text())
+        self.assertEqual(win.val_gw.text(), "fe80::1")
+        for w in (win.lbl_nic, win.val_ip, win.val_gw, win.val_dns1, win.val_vlan):
+            self.assertGreaterEqual(w.height(), 20, f"IPv6 模式列高度不足：{w.text()}")
+
+        # 手動設定頁 IPv6 靜態驗證與套用
+        win.set_tab(1, save=False)
+        mp = win.manual_page
+        mp.rb_v6_static.setChecked(True)
+        mp.ed_ip6.setText("::1")
+        mp.apply_now()
+        self.assertFalse(mp.busy)
+        self.assertTrue(mp.fields["ipv6_address"].err.isVisible())
+
+        mp.ed_ip6.setText("2001:db8:88::50")
+        mp.cb_prefix6.setEditText("/64")
+        mp.ed_gw6.setText("fe80::1")
+        mp.rb_dns6_static.setChecked(True)
+        mp.ed_dns6_1.setText("2001:4860:4860::8888")
+        mp.ed_dns6_2.setText("2606:4700:4700::1111")
+        mp.apply_now()
+        self._pump(0.35)
+        st = be.get_status("區域連線 2")
+        self.assertEqual(st["ipv6_address"], "2001:db8:88::50")
+        self.assertEqual(st["ipv6_dns_primary"], "2001:4860:4860::8888")
+
+        # Ping 頁 IPv6 NDP 鄰居探測（ff02::1）含離線 OUI 廠牌辨識
+        win.set_tab(2, save=False)
+        pg = win.tool_pages[0]
+        pg.ed_target.setText("ff02::1")
+        pg.start()
+        self._pump(0.5)
+        out_txt = pg.log.toPlainText()
+        self.assertIn("NDP", out_txt)
+        self.assertIn("Hikvision", out_txt)
+        self.assertIn("Zyxel", out_txt)
+        win.close()
+
+    def test_profile_dialog_ipv6_edit_and_save(self):
+        from nettool.ui_qt.profile_dialog import ProfileDialog
+
+        be = MockBackend()
+        cfg = be.load_config()
+        dlg = ProfileDialog(cfg["profiles"], be.list_adapters(), start_index=0, initial_proto="v6")
+        self.assertEqual(dlg.proto_switch.mode(), "v6")
+        dlg.rb_v6_static.setChecked(True)
+        dlg.ed_ip6.setText("2001:db8:10::100")
+        dlg.cb_prefix6.setEditText("/64")
+        dlg.ed_gw6.setText("fe80::1")
+        dlg.rb_dns6_static.setChecked(True)
+        dlg.ed_dns6_1.setText("2001:4860:4860::8888")
+        dlg._commit(apply=False)
+        self.assertIsNotNone(dlg.result_profiles)
+        p0 = dlg.result_profiles[0]
+        self.assertEqual(p0["ipv6_mode"], "static")
+        self.assertEqual(p0["ipv6_address"], "2001:db8:10::100")
+        self.assertEqual(p0["ipv6_prefix"], 64)
+        self.assertEqual(p0["ipv6_dns_primary"], "2001:4860:4860::8888")
+        dlg.close()
 
 
 if __name__ == "__main__":

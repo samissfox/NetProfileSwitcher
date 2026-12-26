@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QRegularExpression, QSize, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QColor, QRegularExpressionValidator
-from PyQt6.QtWidgets import (
+from PySide6.QtCore import QRegularExpression, QSize, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QRegularExpressionValidator
+from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QFrame,
@@ -35,8 +35,8 @@ from ..widgets import ChevronCombo, make_icon
 
 
 class _TaskWorker(QThread):
-    succeeded = pyqtSignal(object)
-    failed = pyqtSignal(str)
+    succeeded = Signal(object)
+    failed = Signal(str)
 
     def __init__(self, fn: Callable[[], object], parent=None):
         super().__init__(parent)
@@ -94,8 +94,8 @@ class _CompactField(QWidget):
 class ManualPage(QWidget):
     """切換分頁旁邊的「手動設定」頁，可直接套用 IP / DNS / VLAN 至網卡。"""
 
-    busyChanged = pyqtSignal(bool)
-    applied = pyqtSignal(str, object)
+    busyChanged = Signal(bool)
+    applied = Signal(str, object)
 
     def __init__(self, backend: NetworkBackend, parent=None):
         super().__init__(parent)

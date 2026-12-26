@@ -24,10 +24,10 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PyQt6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QRect,
-                          QSize, QTimer, pyqtSignal)
-from PyQt6.QtGui import QCursor, QGuiApplication
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QRect,
+                            QSize, QTimer, Signal)
+from PySide6.QtGui import QCursor, QGuiApplication
+from PySide6.QtWidgets import QApplication
 
 NONE, LEFT, RIGHT = "none", "left", "right"
 
@@ -94,9 +94,9 @@ def undocked_pos(side: str, avail: QRect, win: QRect, gap: int) -> QPoint:
 # 控制器
 # =============================================================================
 class EdgeDockController(QObject):
-    sideChanged = pyqtSignal(str)        # "none" | "left" | "right"
-    collapsedChanged = pyqtSignal(bool)
-    geometryCommitted = pyqtSignal()     # 拖曳結束 / 停靠完成（可用來存設定）
+    sideChanged = Signal(str)        # "none" | "left" | "right"
+    collapsedChanged = Signal(bool)
+    geometryCommitted = Signal()     # 拖曳結束 / 停靠完成（可用來存設定）
 
     def __init__(self, window, panel, strip=None, *, strip_width: int = 22,
                  tab_height: int = 176, snap_threshold: int = 24, expand_delay: int = 120,
@@ -124,11 +124,17 @@ class EdgeDockController(QObject):
         self._anim.valueChanged.connect(lambda _: self.layout_children())
         self._anim.finished.connect(self._on_anim_finished)
 
-        self._expand_timer = QTimer(self, singleShot=True, interval=expand_delay,
-                                    timeout=self.expand)
-        self._collapse_timer = QTimer(self, singleShot=True, interval=collapse_delay,
-                                      timeout=self._try_collapse)
-        self._poll = QTimer(self, interval=180, timeout=self._poll_cursor)
+        self._expand_timer = QTimer(self)
+        self._expand_timer.setSingleShot(True)
+        self._expand_timer.setInterval(expand_delay)
+        self._expand_timer.timeout.connect(self.expand)
+        self._collapse_timer = QTimer(self)
+        self._collapse_timer.setSingleShot(True)
+        self._collapse_timer.setInterval(collapse_delay)
+        self._collapse_timer.timeout.connect(self._try_collapse)
+        self._poll = QTimer(self)
+        self._poll.setInterval(180)
+        self._poll.timeout.connect(self._poll_cursor)
 
         window.installEventFilter(self)
         if strip is not None and hasattr(strip, "clicked"):

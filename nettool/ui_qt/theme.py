@@ -2,7 +2,7 @@
 """色彩 token、字型與全域 QSS。改配色只需改 C。"""
 from __future__ import annotations
 
-from PyQt6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont
 
 C = {
     "bg":            "#0E1420",   # 視窗底色
@@ -73,8 +73,8 @@ def _check_png() -> str:
     try:
         import os
         import tempfile
-        from PyQt6.QtCore import QPointF, Qt
-        from PyQt6.QtGui import QPainter, QPen, QPixmap
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QPainter, QPen, QPixmap
         path = os.path.join(tempfile.gettempdir(), "nettool_ui_check_v1.png")
         if not os.path.exists(path):
             pm = QPixmap(32, 32); pm.fill(Qt.GlobalColor.transparent)

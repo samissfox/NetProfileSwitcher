@@ -2,7 +2,7 @@
 """Ping 頁：單一目標 Ping（次數 / 連續 / 逾時）＋ 同網段 C 級快速範圍輪詢（ICMP + ARP + 離線 OUI 廠牌辨識）。"""
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel
 
 from nettool.oui import UNKNOWN_VENDOR_LABEL, format_mac, lookup_vendor
 
@@ -174,7 +174,7 @@ class PingPage(ToolPage):
         self.sweep_mode = is_sweep
         self.sweep_total = total
         self._apply_stat_labels(_SWEEP_STATS if is_sweep else _SINGLE_STATS)
-        from PyQt6.QtWidgets import QTextBrowser
+        from PySide6.QtWidgets import QTextBrowser
         self.log.setLineWrapMode(
             QTextBrowser.LineWrapMode.WidgetWidth if is_sweep else QTextBrowser.LineWrapMode.NoWrap
         )

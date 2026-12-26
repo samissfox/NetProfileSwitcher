@@ -32,7 +32,7 @@ function Resolve-BuildPython {
         (Get-Command python -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
     ) | Where-Object { $_ -and (Test-Path $_) }
     foreach ($py in $candidates) {
-        & $py -c "import PyQt6, PyInstaller" 2>$null
+        & $py -c "import PySide6, PyInstaller" 2>$null
         if ($LASTEXITCODE -eq 0) { return $py }
     }
     if ($candidates.Count -gt 0) { return $candidates[0] }
@@ -56,7 +56,16 @@ if ($LASTEXITCODE -ne 0) { throw "pip install 失敗" }
     --noupx `
     --version-file version_info.txt `
     --name NetProfileSwitcher `
-    --exclude-module PyQt6.QtWebEngineCore `
+    --exclude-module PySide6.QtWebEngineCore `
+    --exclude-module PySide6.QtWebEngineWidgets `
+    --exclude-module PySide6.QtQml `
+    --exclude-module PySide6.QtQuick `
+    --exclude-module PySide6.Qt3DCore `
+    --exclude-module PySide6.QtMultimedia `
+    --exclude-module PySide6.QtPdf `
+    --exclude-module PySide6.QtSql `
+    --exclude-module PySide6.QtNetwork `
+    --exclude-module PyQt6 `
     --hidden-import nettool `
     --hidden-import nettool.oui `
     --hidden-import nettool._oui_data `

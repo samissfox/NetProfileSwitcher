@@ -7,9 +7,9 @@ import sys
 from datetime import datetime
 from typing import Optional
 
-from PyQt6.QtCore import QPoint, QRectF, QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
-from PyQt6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
+from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
                              QMessageBox, QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout,
                              QWidget)
 
@@ -31,8 +31,8 @@ TAB_ICONS = ["swap", "sliders", "pulse", "route", "scan"]
 # 背景執行緒
 # =============================================================================
 class Worker(QThread):
-    succeeded = pyqtSignal(object)
-    failed = pyqtSignal(str)
+    succeeded = Signal(object)
+    failed = Signal(str)
 
     def __init__(self, fn, parent=None):
         super().__init__(parent)
@@ -410,13 +410,18 @@ class MainWindow(QWidget):
 
     def _install_shortcuts(self):
         for i in range(1, 7):
-            QShortcut(QKeySequence(f"Ctrl+{i}"), self, activated=lambda pid=i: self.switch_to(pid))
-        QShortcut(QKeySequence("F5"), self, activated=self.refresh)
-        QShortcut(QKeySequence("Ctrl+R"), self, activated=self.refresh)
-        QShortcut(QKeySequence("Ctrl+E"), self, activated=self.open_editor)
+            sc = QShortcut(QKeySequence(f"Ctrl+{i}"), self)
+            sc.activated.connect(lambda pid=i: self.switch_to(pid))
+        sc_f5 = QShortcut(QKeySequence("F5"), self)
+        sc_f5.activated.connect(self.refresh)
+        sc_r = QShortcut(QKeySequence("Ctrl+R"), self)
+        sc_r.activated.connect(self.refresh)
+        sc_e = QShortcut(QKeySequence("Ctrl+E"), self)
+        sc_e.activated.connect(self.open_editor)
         for seq, d in (("Ctrl+Tab", 1), ("Ctrl+PgDown", 1), ("Ctrl+Shift+Tab", -1),
                        ("Ctrl+Backtab", -1), ("Ctrl+PgUp", -1)):
-            QShortcut(QKeySequence(seq), self, activated=lambda d=d: self.step_tab(d))
+            sc_t = QShortcut(QKeySequence(seq), self)
+            sc_t.activated.connect(lambda d=d: self.step_tab(d))
 
     def _build_tray(self):
         self.tray = None
@@ -469,7 +474,7 @@ class MainWindow(QWidget):
     # ------------------------------------------------------------------ 位置 / 停靠
     def restore_placement(self):
         """顯示後呼叫：還原上次位置與停靠狀態。"""
-        from PyQt6.QtGui import QGuiApplication
+        from PySide6.QtGui import QGuiApplication
         pos = self.settings.get("window_pos")
         if pos and any(s.availableGeometry().contains(QPoint(*pos)) for s in QGuiApplication.screens()):
             self.move(QPoint(*pos))

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-run_app() — PyQt6 主程式進入點。
+run_app() — PySide6 主程式進入點。
 
 後端選擇順序：
   1. run_app(backend=…) 明確傳入
@@ -32,9 +32,9 @@ def _pick_backend(argv):
 
 
 def run_app(backend=None, *, version: Optional[str] = None, argv: Optional[list] = None) -> int:
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtGui import QGuiApplication
-    from PyQt6.QtWidgets import QApplication
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication
 
     from .main_window import MainWindow
     from .theme import app_font, qss

@@ -5,9 +5,9 @@ from __future__ import annotations
 import copy
 from typing import Optional
 
-from PyQt6.QtCore import QPoint, QRectF, QRegularExpression, QSize, Qt
-from PyQt6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter, QRegularExpressionValidator, QShortcut
-from PyQt6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtCore import QPoint, QRectF, QRegularExpression, QSize, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QPainter, QRegularExpressionValidator, QShortcut
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
                              QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
 from .theme import C, DIALOG_W, font
@@ -170,7 +170,8 @@ class ProfileDialog(QDialog):
             foot.addWidget(b)
         body.addSpacing(2)
         body.addLayout(foot)
-        QShortcut(QKeySequence("Ctrl+S"), self, activated=lambda: self._commit(False))
+        sc_save = QShortcut(QKeySequence("Ctrl+S"), self)
+        sc_save.activated.connect(lambda: self._commit(False))
 
         # 即時驗證：欄位被碰過（離開焦點）後才開始即時標紅，避免一打字就報錯
         for key, f in self.fields.items():

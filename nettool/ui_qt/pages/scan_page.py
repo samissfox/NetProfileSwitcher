@@ -2,8 +2,8 @@
 """Port 掃描頁：預設組合 / 自訂範圍、逾時、併發上限；預設只列出開放的 Port。"""
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit
 
 from ..net_tools import COMMON_PORTS, TNC_MAX_PORTS
 from ..theme import C, font
@@ -434,7 +434,7 @@ class ScanPage(ToolPage):
             self._render(final=not self.running)
 
     def _copy_all(self):
-        from PyQt6.QtWidgets import QApplication, QToolTip
+        from PySide6.QtWidgets import QApplication, QToolTip
         parts = []
         if not self.detail.isHidden() and self.detail.toPlainText().strip():
             plain = self.detail.toPlainText().strip()

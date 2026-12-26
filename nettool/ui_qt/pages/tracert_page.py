@@ -2,7 +2,7 @@
 """Tracert 頁：躍點 / 逾時 / 解析主機名，對齊的躍點表。"""
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QCheckBox, QHBoxLayout
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout
 
 from ..theme import C
 from .base import ToolPage, field_label, seg, spin

@@ -5,11 +5,11 @@ from __future__ import annotations
 import math
 import re
 
-from PyQt6.QtCore import (QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation,
-                          pyqtSignal)
-from PyQt6.QtGui import (QColor, QCursor, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
+from PySide6.QtCore import (QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation,
+                            Signal)
+from PySide6.QtGui import (QColor, QCursor, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
                          QPixmap)
-from PyQt6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QComboBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QComboBox, QHBoxLayout,
                              QLabel, QToolButton, QToolTip, QWidget)
 
 from .theme import C, font, qc
@@ -269,7 +269,9 @@ class Spinner(QWidget):
         self._color = color or C["primary"]
         self._w = width
         self._angle = 0
-        self._timer = QTimer(self, interval=16, timeout=self._tick)
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
         self.hide()
 
     def _tick(self):
@@ -341,7 +343,9 @@ class StatusPill(QWidget):
         self._kind = "unknown"
         self._text = ""
         self._angle = 0
-        self._timer = QTimer(self, interval=16, timeout=self._tick)
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
         self.set_kind("unknown")
 
     def _tick(self):
@@ -425,7 +429,7 @@ class ElideLabel(QLabel):
         self._mode = mode
         self.setMinimumWidth(10)
         self.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-        from PyQt6.QtWidgets import QSizePolicy
+        from PySide6.QtWidgets import QSizePolicy
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setText(text)
 
@@ -479,7 +483,9 @@ class ProfileTile(QAbstractButton):
         self.loading = False
         self._angle = 0
         self._hover = False
-        self._timer = QTimer(self, interval=16, timeout=self._tick)
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
         self.setFixedHeight(54)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -608,7 +614,7 @@ class ProfileTile(QAbstractButton):
 # 停靠收合時的細側條
 # =============================================================================
 class DockStrip(QWidget):
-    clicked = pyqtSignal()
+    clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -617,7 +623,9 @@ class DockStrip(QWidget):
         self.number = ""
         self.label = ""
         self._angle = 0
-        self._timer = QTimer(self, interval=16, timeout=self._tick)
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.hide()
 
@@ -784,7 +792,7 @@ class SegmentButton(QAbstractButton):
 
 
 class SegmentedTabs(QWidget):
-    currentChanged = pyqtSignal(int)
+    currentChanged = Signal(int)
 
     def __init__(self, labels, parent=None, icons=None):
         super().__init__(parent)

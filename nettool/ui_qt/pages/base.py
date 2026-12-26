@@ -19,9 +19,9 @@ import threading
 import time
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QAction, QCursor, QFontMetrics, QKeySequence, QPainter, QShortcut
-from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QCursor, QFontMetrics, QKeySequence, QPainter, QShortcut
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                              QPushButton, QSizePolicy, QSpinBox, QTextBrowser, QToolButton,
                              QToolTip, QVBoxLayout, QWidget)
 
@@ -193,7 +193,9 @@ class ThinProgress(QWidget):
         self._v: Optional[float] = 0.0
         self._phase = 0.0
         self._active = False
-        self._t = QTimer(self, interval=16, timeout=self._tick)
+        self._t = QTimer(self)
+        self._t.setInterval(16)
+        self._t.timeout.connect(self._tick)
 
     def _tick(self):
         self._phase = (self._phase + 0.012) % 1.0
@@ -262,7 +264,7 @@ class ToolContext:
 
 
 class ToolPage(QWidget):
-    runningChanged = pyqtSignal(bool)
+    runningChanged = Signal(bool)
     KEY = ""                      # tools 設定中的鍵：ping / tracert / scan
     POLL_MS = 60
 
@@ -272,7 +274,9 @@ class ToolPage(QWidget):
         self.cfg = ctx.tools.setdefault(self.KEY, {})
         self._run: Optional[ToolRun] = None
         self._t0 = 0.0
-        self._timer = QTimer(self, interval=self.POLL_MS, timeout=self._poll)
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.POLL_MS)
+        self._timer.timeout.connect(self._poll)
         self.root = QVBoxLayout(self)
         self.root.setContentsMargins(0, 0, 0, 0)
         self.root.setSpacing(7)
@@ -280,8 +284,9 @@ class ToolPage(QWidget):
         self.form_l = QVBoxLayout(self.form)
         self.form_l.setContentsMargins(10, 8, 10, 8); self.form_l.setSpacing(6)
         self.root.addWidget(self.form)
-        QShortcut(QKeySequence("Esc"), self, activated=self.stop,
-                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_esc = QShortcut(QKeySequence("Esc"), self)
+        sc_esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_esc.activated.connect(self.stop)
 
     # 讓 QStackedWidget 以「切換」頁的高度為準，工具頁自行伸縮
     def sizeHint(self):

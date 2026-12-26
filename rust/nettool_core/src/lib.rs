@@ -227,9 +227,63 @@ fn query_adapters_win32(py: Python<'_>) -> PyResult<Py<PyList>> {
         d.set_item("dns_servers", rec.dns_servers)?;
         d.set_item("vlan_supported", rec.vlan_supported)?;
         d.set_item("vlan_id", rec.vlan_id)?;
+        d.set_item("ipv6_dhcp_enabled", rec.ipv6_dhcp_enabled)?;
+        d.set_item("ipv6_address", rec.ipv6_address)?;
+        d.set_item("ipv6_link_local", rec.ipv6_link_local)?;
+        d.set_item("ipv6_prefix", rec.ipv6_prefix)?;
+        d.set_item("ipv6_gateway", rec.ipv6_gateway)?;
+        d.set_item("ipv6_dns_dhcp", rec.ipv6_dns_dhcp)?;
+        d.set_item("ipv6_dns_servers", rec.ipv6_dns_servers)?;
         list.append(d)?;
     }
     Ok(list.unbind())
+}
+
+#[pyfunction]
+fn query_ipv6_neighbors_win32(py: Python<'_>) -> PyResult<Py<PyList>> {
+    let rows = py
+        .allow_threads(net::query_ipv6_neighbors_win32)
+        .map_err(PyRuntimeError::new_err)?;
+    let list = PyList::empty(py);
+    for row in rows {
+        let d = PyDict::new(py);
+        d.set_item("ip", row.ip)?;
+        d.set_item("mac", row.mac)?;
+        d.set_item("vendor", row.vendor)?;
+        d.set_item("state", row.state)?;
+        d.set_item("if_index", row.if_index)?;
+        list.append(d)?;
+    }
+    Ok(list.unbind())
+}
+
+#[pyfunction]
+fn apply_ipv6_address(
+    py: Python<'_>,
+    adapter_name: String,
+    mode: String,
+    ip_address: String,
+    prefix: u8,
+    gateway: String,
+) -> PyResult<()> {
+    py.allow_threads(move || {
+        net::apply_ipv6_address(&adapter_name, &mode, &ip_address, prefix, &gateway)
+    })
+    .map_err(PyRuntimeError::new_err)
+}
+
+#[pyfunction]
+fn apply_ipv6_dns(
+    py: Python<'_>,
+    adapter_name: String,
+    mode: String,
+    dns_primary: String,
+    dns_secondary: String,
+) -> PyResult<()> {
+    py.allow_threads(move || {
+        net::apply_ipv6_dns(&adapter_name, &mode, &dns_primary, &dns_secondary)
+    })
+    .map_err(PyRuntimeError::new_err)
 }
 
 #[pyfunction]
@@ -286,8 +340,11 @@ fn nettool_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ping_sweep, m)?)?;
     m.add_function(wrap_pyfunction!(tcp_scan, m)?)?;
     m.add_function(wrap_pyfunction!(query_adapters_win32, m)?)?;
+    m.add_function(wrap_pyfunction!(query_ipv6_neighbors_win32, m)?)?;
     m.add_function(wrap_pyfunction!(apply_ipv4_address, m)?)?;
     m.add_function(wrap_pyfunction!(apply_ipv4_dns, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_ipv6_address, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_ipv6_dns, m)?)?;
     Ok(())
 }
 

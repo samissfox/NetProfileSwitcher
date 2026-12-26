@@ -36,7 +36,7 @@ from nettool import oui as _oui_mod
 from nettool.oui import format_mac, lookup_vendor
 
 from .backend_interface import BackendError
-from .validators import is_ipv4
+from .validators import is_ipv4, is_ipv6, normalize_ipv6
 
 Emit = Callable[[dict], None]
 
@@ -71,16 +71,42 @@ def service_name(port: int) -> str:
 # 共用
 # ---------------------------------------------------------------------------
 def resolve_ipv4(target: str) -> str:
-    target = (target or "").strip()
-    if is_ipv4(target):
-        return target
-    try:
-        infos = socket.getaddrinfo(target, None, socket.AF_INET, socket.SOCK_STREAM)
-    except (socket.gaierror, UnicodeError, OSError):
-        raise BackendError(f"無法解析主機名稱「{target}」，請確認名稱或 DNS 設定。") from None
-    if not infos:
-        raise BackendError(f"「{target}」沒有 IPv4 位址。")
-    return infos[0][4][0]
+    ip, _ = resolve_target(target, family="ipv4")
+    return ip
+
+
+def resolve_target(target: str, family: str = "auto") -> tuple[str, int]:
+    """解析目標為 (IP 字串, socket.AF_INET 或 socket.AF_INET6)。
+    family: 'auto'（優先判斷輸入格式，主機名稱則 IPv4 優先再 IPv6）、'ipv4'、'ipv6'。
+    """
+    t = (target or "").strip()
+    if not t:
+        raise BackendError("請輸入目標 IP 或主機名稱。")
+    if is_ipv4(t):
+        return t, socket.AF_INET
+    if is_ipv6(t, allow_zone=True):
+        return normalize_ipv6(t), socket.AF_INET6
+
+    fam = (family or "auto").strip().lower()
+    if fam == "ipv4":
+        af_order = (socket.AF_INET,)
+    elif fam == "ipv6":
+        af_order = (socket.AF_INET6,)
+    else:
+        af_order = (socket.AF_INET, socket.AF_INET6)
+
+    for af in af_order:
+        try:
+            infos = socket.getaddrinfo(t, None, af, socket.SOCK_STREAM)
+        except (socket.gaierror, UnicodeError, OSError):
+            continue
+        if infos:
+            addr = infos[0][4][0]
+            return (normalize_ipv6(addr) if af == socket.AF_INET6 else addr), af
+
+    if fam == "ipv6":
+        raise BackendError(f"無法解析「{t}」的 IPv6 (AAAA) 位址，請確認 DNS 或網路支援 IPv6。")
+    raise BackendError(f"無法解析主機名稱「{t}」，請確認名稱或 DNS 設定。")
 
 
 def _console_encoding() -> str:
@@ -125,12 +151,16 @@ def _run_capture(args, cancel: threading.Event, timeout: float) -> Optional[str]
 _REPLY_RE = re.compile(
     r"(?:bytes|位元組)\s*=\s*(\d+).*?(?:time|時間)\s*([=<])\s*(\d+)\s*ms.*?TTL\s*=\s*(\d+)",
     re.I | re.S)
-_FROM_RE = re.compile(r"(?:Reply from|回覆自)\s+([\d.]+)", re.I)
+# Windows `ping -6` 輸出沒有 bytes= 與 TTL=，例：「回覆自 2001:db8::1: 時間=12ms」/ "Reply from ::1: time<1ms"
+_REPLY6_RE = re.compile(
+    r"(?:Reply from|回覆自)\s+([0-9a-fA-F:]+(?:%[^\s:]+)?)\s*:\s*(?:time|時間)\s*([=<])\s*(\d+)\s*ms",
+    re.I)
+_FROM_RE = re.compile(r"(?:Reply from|回覆自)\s+([\d.]+|[0-9a-fA-F:]+(?:%[^\s:]+)?)", re.I)
 _TIMEOUT_RE = re.compile(r"timed out|逾時", re.I)
 
 
 def parse_ping_output(text: str, seq: int, target_ip: str) -> dict:
-    """解析單次 `ping -n 1` 的完整輸出 → reply / timeout / error 事件。"""
+    """解析單次 `ping -4/-6 -n 1` 的完整輸出 → reply / timeout / error 事件。"""
     text = text or ""
     m = _REPLY_RE.search(text)
     if m:
@@ -139,6 +169,12 @@ def parse_ping_output(text: str, seq: int, target_ip: str) -> dict:
         return {"type": "reply", "seq": seq, "ip": frm.group(1) if frm else target_ip,
                 "bytes": int(m.group(1)), "time_ms": 0.0 if m.group(2) == "<" else float(t),
                 "ttl": int(m.group(4))}
+    m6 = _REPLY6_RE.search(text)
+    if m6:
+        t = int(m6.group(3))
+        return {"type": "reply", "seq": seq, "ip": m6.group(1),
+                "bytes": 32, "time_ms": 0.0 if m6.group(2) == "<" else float(t),
+                "ttl": None}
     if _TIMEOUT_RE.search(text):
         return {"type": "timeout", "seq": seq, "message": "要求等候逾時"}
     # 例如 "Reply from 192.168.1.5: Destination host unreachable." /「目的地主機無法連線。」
@@ -148,15 +184,16 @@ def parse_ping_output(text: str, seq: int, target_ip: str) -> dict:
 
 
 def windows_ping(target: str, count: int, timeout_ms: int, cancel: threading.Event,
-                 emit: Emit, size: int = 32, interval: float = 1.0):
-    """count <= 0 代表連續模式（直到 cancel）。"""
-    ip = resolve_ipv4(target)
+                 emit: Emit, size: int = 32, interval: float = 1.0, family: str = "auto"):
+    """count <= 0 代表連續模式（直到 cancel）。自動依目標選擇 ping -4 或 ping -6。"""
+    ip, af = resolve_target(target, family=family)
+    flag = "-6" if af == socket.AF_INET6 else "-4"
     emit({"type": "start", "target": target, "ip": ip, "bytes": size})
     seq = 0
     while not cancel.is_set() and (count <= 0 or seq < count):
         seq += 1
         t0 = time.monotonic()
-        out = _run_capture(["ping", "-4", "-n", "1", "-w", str(int(timeout_ms)),
+        out = _run_capture(["ping", flag, "-n", "1", "-w", str(int(timeout_ms)),
                             "-l", str(int(size)), ip], cancel, timeout_ms / 1000 + 5)
         if out is None:
             return
@@ -269,12 +306,52 @@ def windows_ping_sweep(target: str, ips: list[str], timeout_ms: int, concurrency
         ex.shutdown(wait=False, cancel_futures=True)
 
 
+def windows_ndp_discover(target: str, timeout_ms: int, cancel: threading.Event, emit: Emit) -> None:
+    """IPv6 同網段鄰居探索：先送出 ff02::1 Multicast Ping 喚醒節點，再由 Rust 讀取 Windows NDP 鄰居表＋OUI 辨識。"""
+    t = (target or "ff02::1").strip()
+    if t.lower() == "ndp":
+        t = "ff02::1"
+    timeout = max(200, int(timeout_ms or 600))
+    _oui_mod._ensure_custom_loaded()
+
+    # 喚醒同網段 IPv6 節點（即使無回應也不報錯，仍續讀本機 NDP 鄰居快取）
+    _run_capture(["ping", "-6", "-n", "1", "-w", str(min(timeout, 1500)), t], cancel, 3.0)
+    if cancel.is_set():
+        return
+    try:
+        rows = nettool_core.query_ipv6_neighbors_win32()
+    except RuntimeError as exc:
+        raise BackendError(f"無法讀取 Windows IPv6 鄰居快取：{exc}") from exc
+
+    emit({
+        "type": "ndp_start",
+        "target": t,
+        "total": len(rows),
+        "timeout_ms": timeout,
+    })
+    for row in rows:
+        if cancel.is_set():
+            return
+        state = str(row.get("state") or "")
+        emit({
+            "type": "sweep_host",
+            "ip": str(row.get("ip") or ""),
+            "online": True,
+            "mode": "icmp6" if state == "reachable" else "ndp_only",
+            "time_ms": None,
+            "ttl": None,
+            "mac": str(row.get("mac") or ""),
+            "vendor": str(row.get("vendor") or ""),
+            "ndp_state": state,
+        })
+
+
 # ---------------------------------------------------------------------------
 # Tracert
 # ---------------------------------------------------------------------------
 _RTT = r"(\*|<?\s*\d+\s*ms)"
 _HOP_RE = re.compile(rf"^\s*(\d{{1,3}})\s+{_RTT}\s+{_RTT}\s+{_RTT}\s+(.*?)\s*$", re.I)
-_BRACKET_RE = re.compile(r"^(.*?)\s*\[([\d.]+)\]$")
+_BRACKET_RE = re.compile(r"^(.*?)\s*\[([\d.]+|[0-9a-fA-F:]+)\]$")
 
 
 def _rtt(tok: str) -> Optional[float]:
@@ -287,7 +364,7 @@ def _rtt(tok: str) -> Optional[float]:
 
 
 def parse_tracert_line(line: str) -> Optional[dict]:
-    """'  3    12 ms    11 ms    *     h1.hinet.net [168.95.1.1]' → hop 事件；非躍點行回傳 None。"""
+    """'  3    12 ms    11 ms    *     h1.hinet.net [168.95.1.1]' 或 IPv6 → hop 事件；非躍點行回傳 None。"""
     m = _HOP_RE.match(line or "")
     if not m:
         return None
@@ -299,17 +376,20 @@ def parse_tracert_line(line: str) -> Optional[dict]:
         host, ip = b.group(1).strip(), b.group(2)
     elif is_ipv4(addr):
         ip = addr
+    elif is_ipv6(addr, allow_zone=True):
+        ip = normalize_ipv6(addr)
     else:   # 「要求等候逾時。」或 "192.168.1.1 reports: Destination host unreachable."
-        ipm = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", addr)
+        ipm = re.search(r"(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]*:[0-9a-fA-F:]+)", addr)
         ip = ipm.group(1) if ipm else ""
     return {"type": "hop", "hop": int(m.group(1)), "rtts": rtts, "ip": ip, "host": host}
 
 
 def windows_tracert(target: str, max_hops: int, timeout_ms: int, resolve: bool,
-                    cancel: threading.Event, emit: Emit):
-    ip = resolve_ipv4(target)
+                    cancel: threading.Event, emit: Emit, family: str = "auto"):
+    ip, af = resolve_target(target, family=family)
+    flag = "-6" if af == socket.AF_INET6 else "-4"
     emit({"type": "start", "target": target, "ip": ip, "max_hops": max_hops})
-    args = ["tracert", "-4", "-h", str(int(max_hops)), "-w", str(int(timeout_ms))]
+    args = ["tracert", flag, "-h", str(int(max_hops)), "-w", str(int(timeout_ms))]
     if not resolve:
         args.append("-d")              # 不反查主機名稱（快很多）
     args.append(ip)
@@ -353,8 +433,8 @@ def probe_tcp(ip: str, port: int, timeout_s: float) -> tuple[str, float]:
 
 
 def tcp_scan(target: str, ports: list[int], timeout_ms: int, concurrency: int,
-             cancel: threading.Event, emit: Emit):
-    ip = resolve_ipv4(target)
+             cancel: threading.Event, emit: Emit, family: str = "auto"):
+    ip, _ = resolve_target(target, family=family)
     emit({"type": "start", "target": target, "ip": ip, "total": len(ports)})
     if not ports:
         return

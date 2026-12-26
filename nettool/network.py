@@ -19,7 +19,7 @@ import nettool_core
 from .applog import get_logger
 from .matcher import mismatch_reasons, snapshot_matches
 from .models import AdapterInfo, AdapterSnapshot, Profile
-from .validators import canonical_mask, is_ipv4, is_netmask, normalize_mask, prefix_to_mask, validate_profile
+from .validators import canonical_mask, is_ipv4, is_ipv6, is_netmask, normalize_ipv6, normalize_mask, prefix_to_mask, validate_profile
 
 log = get_logger()
 
@@ -633,6 +633,13 @@ def _win32_query_all() -> tuple[list[AdapterInfo], dict[str, AdapterSnapshot]]:
             dns_servers=[str(s) for s in (row.get("dns_servers") or []) if str(s).strip()],
             vlan_supported=vlan_supported,
             vlan_id=vlan_id,
+            ipv6_dhcp_enabled=bool(row.get("ipv6_dhcp_enabled", True)),
+            ipv6_address=str(row.get("ipv6_address") or ""),
+            ipv6_link_local=str(row.get("ipv6_link_local") or ""),
+            ipv6_prefix=int(row.get("ipv6_prefix") or 0),
+            ipv6_gateway=str(row.get("ipv6_gateway") or ""),
+            ipv6_dns_dhcp=bool(row.get("ipv6_dns_dhcp", True)),
+            ipv6_dns_servers=[str(s) for s in (row.get("ipv6_dns_servers") or []) if str(s).strip()],
         )
 
     adapters.sort(key=lambda adapter: (not adapter.hardware, adapter.name.casefold()))
@@ -805,6 +812,83 @@ def _set_dns(profile: Profile, adapter_name: str) -> None:
         raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
 
 
+def _set_ipv6(profile: Profile, adapter_name: str) -> None:
+    mode = (profile.ipv6_mode or "keep").strip().lower()
+    if mode == "keep":
+        return
+    if mode == "auto":
+        log.info("rust netsh ipv6 auto on %s", adapter_name)
+        try:
+            nettool_core.apply_ipv6_address(adapter_name, "auto", "", 64, "")
+        except RuntimeError as exc:
+            raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
+        return
+    addr6 = profile.ipv6_address.strip()
+    prefix6 = int(profile.ipv6_prefix or 64)
+    gw6 = profile.ipv6_gateway.strip()
+    if not is_ipv6(addr6):
+        raise NetworkError("固定 IPv6 位址格式不正確。")
+    if gw6 and not is_ipv6(gw6):
+        raise NetworkError("IPv6 預設閘道格式不正確。")
+    log.info("rust netsh ipv6 static %s/%s gw=%s on %s", addr6, prefix6, gw6 or "none", adapter_name)
+    try:
+        nettool_core.apply_ipv6_address(adapter_name, "static", addr6, prefix6, gw6)
+    except RuntimeError as exc:
+        raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
+
+
+def _set_dns6(profile: Profile, adapter_name: str) -> None:
+    mode = (profile.ipv6_dns_mode or "keep").strip().lower()
+    if mode == "keep":
+        return
+    if mode == "auto":
+        log.info("rust netsh ipv6 dns auto on %s", adapter_name)
+        try:
+            nettool_core.apply_ipv6_dns(adapter_name, "auto", "", "")
+        except RuntimeError as exc:
+            raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
+        return
+    primary = profile.ipv6_dns_primary.strip()
+    secondary = profile.ipv6_dns_secondary.strip()
+    if primary and not is_ipv6(primary):
+        raise NetworkError("主 IPv6 DNS 格式不正確。")
+    if secondary and not is_ipv6(secondary):
+        raise NetworkError("次 IPv6 DNS 格式不正確。")
+    log.info("rust netsh ipv6 dns static %s / %s on %s", primary or "none", secondary or "-", adapter_name)
+    try:
+        nettool_core.apply_ipv6_dns(adapter_name, "static", primary, secondary)
+    except RuntimeError as exc:
+        raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
+
+
+def _ipv6_matches_before(before: AdapterSnapshot, profile: Profile) -> bool:
+    mode = (profile.ipv6_mode or "keep").strip().lower()
+    if mode == "keep":
+        return True
+    if mode == "auto":
+        return bool(before.ipv6_dhcp_enabled)
+    if before.ipv6_dhcp_enabled:
+        return False
+    if normalize_ipv6(before.ipv6_address) != normalize_ipv6(profile.ipv6_address):
+        return False
+    if int(before.ipv6_prefix or 0) != int(profile.ipv6_prefix or 64):
+        return False
+    return normalize_ipv6(before.ipv6_gateway) == normalize_ipv6(profile.ipv6_gateway)
+
+
+def _dns6_matches_before(before: AdapterSnapshot, profile: Profile) -> bool:
+    mode = (profile.ipv6_dns_mode or "keep").strip().lower()
+    if mode == "keep":
+        return True
+    if mode == "auto":
+        return bool(before.ipv6_dns_dhcp)
+    expected = [normalize_ipv6(x) for x in (profile.ipv6_dns_primary.strip(), profile.ipv6_dns_secondary.strip()) if x]
+    actual = [normalize_ipv6(item) for item in (before.ipv6_dns_servers or []) if item.strip()]
+    if not expected:
+        return before.ipv6_dns_dhcp or not actual
+    return (not before.ipv6_dns_dhcp) and actual == expected
+
+
 def _resolve(name: str, adapters: list[AdapterInfo]) -> AdapterInfo:
     folded = name.strip().casefold()
     for adapter in adapters:
@@ -899,6 +983,8 @@ def apply_profile(profile: Profile) -> ApplyResult:
     vlan_applied = vlan_change and not vlan_unsupported and not vlan_other
     ip_change = vlan_applied or not _ip_matches_before(before, profile)
     dns_change = vlan_applied or not _dns_matches_before(before, profile)
+    ipv6_change = (profile.ipv6_mode != "keep") and (vlan_applied or not _ipv6_matches_before(before, profile))
+    dns6_change = (profile.ipv6_dns_mode != "keep") and (vlan_applied or not _dns6_matches_before(before, profile))
 
     if ip_change:
         try:
@@ -915,11 +1001,23 @@ def apply_profile(profile: Profile) -> ApplyResult:
         except NetworkError as exc:
             raise NetworkError(f"DNS 設定失敗（IP 可能已變更）：{exc}") from exc
 
+    if ipv6_change:
+        try:
+            _set_ipv6(profile, name)
+        except NetworkError as exc:
+            raise NetworkError(f"IPv6 設定失敗：{exc}") from exc
+
+    if dns6_change:
+        try:
+            _set_dns6(profile, name)
+        except NetworkError as exc:
+            raise NetworkError(f"IPv6 DNS 設定失敗：{exc}") from exc
+
     ignore_vlan = vlan_unsupported or bool(vlan_other)
-    if not vlan_applied and not ip_change and not dns_change:
+    if not vlan_applied and not ip_change and not dns_change and not ipv6_change and not dns6_change:
         snapshot = before
     else:
-        settle = 1.5 if (vlan_applied or profile.dhcp_enabled or profile.dns_dhcp) else 0.4
+        settle = 1.5 if (vlan_applied or profile.dhcp_enabled or profile.dns_dhcp or profile.ipv6_mode == "auto") else 0.4
         time.sleep(settle)
         snapshot = read_adapter(name)
         deadline = time.monotonic() + 4.0

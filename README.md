@@ -28,15 +28,15 @@
   * 網卡驅動不支援 VLAN 時自動捕捉並提示，仍會安全完成 IP 與 DNS 套用。
 * **手動設定分頁（即時設定 IP / DNS）**
   * 在「切換」旁提供獨立「手動設定」頁，免修改 6 組範本即可直接針對任意網卡手動設定靜態 IP、子網路遮罩（支援 `/24` 或點分格式）、閘道、VLAN 與 DNS，並支援一鍵「讀取現況」。
-* **毫秒級原生 Win32 狀態偵測與自動刷新**
-  * 網卡狀態查詢優先透過 Windows 原生 `iphlpapi.dll`（`GetAdaptersAddresses`）與登錄檔（`winreg`）直接讀取，單次查詢 **< 2 ms**，不反覆啟動 PowerShell 子行程。
+* **毫秒級 Rust 原生 Win32 狀態偵測與自動刷新**
+  * 網卡狀態查詢由 **Rust 原生核心（`nettool_core` / `windows-sys`）** 直接呼叫 `GetAdaptersAddresses` 與 Windows 登錄檔，單次完整讀取全部網卡與 VLAN 資訊僅需數毫秒，無需反覆啟動 PowerShell 子行程。
   * 支援 **自動刷新**（預設每 3 秒背景偵測、差量比對無變化不重繪），插拔網路線、取得 DHCP 或外部修改設定皆會即時更新主畫面、貼邊側條與系統匣圖示。
-* **同網段快速範圍輪詢（ICMP + ARP 混合探測）＋ 離線 OUI 廠牌辨識**
+* **同網段快速範圍輪詢（Rust 無 GIL ICMP + ARP 混合探測）＋ 離線 OUI 廠牌辨識**
   * Ping 分頁除單一 IP／主機名稱外，支援單一 C 網段範圍格式（如 `192.168.1.1-254`、`192.168.1.0/24`），內建防呆限制單次最多 255 個 IP 且禁止跨 C 網段掃描。
-  * 採高並發 **Windows `IcmpSendEcho`（200ms 逾時）＋ `SendARP`** 混合探測：即使目標裝置防火牆關閉 ICMP，只要同網段有回應 ARP 仍可偵測在線並標示 `[在線 - 僅ARP]`。
-  * 內建 **40,000+ 筆完全離線 OUI 廠牌資料庫**（`O(1)` 查詢），涵蓋弱電監控（Hikvision、Dahua、ACTi、VIVOTEK、Axis、Hanwha、Uniview、HiSharp、LILIN、SOYAL、Chiyu）、網通無線、NAS／伺服器／虛擬機與 PC／手機晶片，並自動偵測隨機 MAC（Local Administered Bit = 1 → `隨機MAC/虛擬網卡`）。
-* **內建 Tracert 與 TCP Port 掃描**
-  * 整合 `tracert` 路由追蹤與高並發 TCP Port 掃描（支援純 Socket 與 Windows `Test-NetConnection` 三次握手／路由資訊模式）。
+  * 由 Rust 無 GIL 原生執行緒池並發呼叫 **Windows `IcmpSendEcho`（200ms 逾時）＋ `SendARP`**：即使目標裝置防火牆關閉 ICMP，只要同網段有回應 ARP 仍可偵測在線並標示 `[在線 - 僅ARP]`。
+  * 內建 **40,700+ 筆官方 IEEE SA 離線 OUI 廠牌資料庫**（Rust `O(1)` 查詢），涵蓋弱電監控（Hikvision、Dahua、ACTi、VIVOTEK、Axis、Hanwha、Uniview、HiSharp、LILIN、SOYAL、Chiyu）、網通無線、NAS／伺服器／虛擬機與 PC／手機晶片，並自動偵測隨機 MAC（Local Administered Bit = 1 → `隨機MAC/虛擬網卡`）。
+* **內建 Tracert 與 Rust 高並發 TCP Port 掃描**
+  * 整合 `tracert` 路由追蹤與 Rust 無 GIL 高並發 TCP Port 掃描（支援純 Socket 與 Windows `Test-NetConnection` 三次握手／路由資訊模式）。
 * **螢幕貼邊停靠（Edge Dock）與系統匣**
   * 拖曳視窗至螢幕左／右邊緣自動吸附停靠，滑鼠移開自動收合為細側條、移入滑出；支援「永遠保持最上層」與系統匣快速切換。
 
@@ -52,12 +52,17 @@
 
 ### 快速開始
 
-#### 1. 直接執行單檔執行檔（推薦）
-於 Releases 下載（或自行透過 `build.ps1` 打包）`NetProfileSwitcher.exe`，放於任意資料夾即可執行。設定檔 `config.json` 與紀錄檔 `nettool.log` 會自動建立於執行檔同目錄。
+#### 1. 直接執行預編譯版（推薦）
+於 Releases 下載（或自行透過 `build.ps1` 打包）**單檔 `NetProfileSwitcher.exe`** 或 **可攜式 `NetProfileSwitcher-v4.00-win64-portable.zip`**，放於任意資料夾即可執行。設定檔 `config.json` 與紀錄檔 `nettool.log` 會自動建立於執行檔同目錄。
 
-#### 2. 從原始碼執行
+#### 2. 從原始碼建置並執行
 ```powershell
-pip install -r requirements.txt
+pip install -r requirements.txt maturin
+
+# 編譯並安裝 Rust 原生核心模組 (nettool_core)
+cd rust\nettool_core
+maturin develop --release
+cd ..\..
 
 # 正式啟動（會透過 UAC 要求系統管理員權限）
 python main.py
@@ -82,14 +87,18 @@ C0-56-E3,機房 NVR 主機
 
 ### 測試與打包
 
-#### 執行自動化單元測試（不需實體網卡）
+#### 執行自動化單元測試（Rust + Python，不需實體網卡）
 ```powershell
+# Rust 核心單元測試
+cargo test --manifest-path rust\nettool_core\Cargo.toml --lib
+
+# Python 核心與 PySide6 無頭介面測試
 $env:QT_QPA_PLATFORM = "offscreen"
 python -m pytest -v tests
 ```
 
-#### 打包單一執行檔與 Authenticode 數位簽章
-專案提供 [build.ps1](build.ps1)，預設停用 UPX（`--noupx`）、嵌入 [version_info.txt](version_info.txt) PE 版本資訊，並自動進行 SHA256 Authenticode 簽章以降低防毒軟體誤判：
+#### 一條龍打包（Rust 核心 + 單檔 exe + 可攜 ZIP + Authenticode 數位簽章）
+專案提供 [build.ps1](build.ps1)，自動編譯 `rust/nettool_core`、停用 UPX（`--noupx`）、嵌入 [version_info.txt](version_info.txt) PE 版本資訊，產出單檔 `dist\NetProfileSwitcher.exe` 與可攜式 `dist\NetProfileSwitcher-v4.00-win64-portable.zip`（Qt DLL 獨立外露以嚴謹符合 PySide6 LGPL-3.0 條款），並自動進行 SHA256 Authenticode 簽章：
 
 ```powershell
 # 使用本機 Cert:\CurrentUser\My 憑證打包並簽章（無憑證時自動建立本機自簽憑證）
@@ -108,32 +117,41 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -SkipSign
 
 ```text
 NetProfileSwitcher/
-├── main.py                  # 主程式進入點（平台檢查、UAC 提權、啟動 PyQt6 介面）
-├── build.ps1                # PyInstaller 打包與 Authenticode 數位簽章腳本
-├── version_info.txt         # Windows PE 版本資訊資源
-├── requirements.txt         # 執行期相依套件（PyQt6）
+├── main.py                      # 主程式進入點（平台檢查、UAC 提權、啟動 PySide6 介面）
+├── build.ps1                    # 一條龍 Rust + PyInstaller 打包與 Authenticode 簽章腳本
+├── version_info.txt             # Windows PE 版本資訊資源
+├── requirements.txt             # 執行期相依套件（PySide6-Essentials）
+├── rust/
+│   └── nettool_core/            # Rust 原生核心（PyO3 abi3-py310 + windows-sys）
+│       ├── data/oui_ieee.zlib   # 壓縮內嵌之官方 IEEE SA OUI 離線資料庫
+│       └── src/
+│           ├── lib.rs           # PyO3 擴充模組匯出與 GIL 釋放串流層
+│           ├── net.rs           # 原生 Win32 GetAdaptersAddresses / Registry / netsh 套用
+│           ├── tools.rs         # 無 GIL 高並發 ICMP+ARP 掃描與 TCP Port 掃描
+│           └── oui.rs           # O(1) 離線 OUI 查表、隨機 MAC 偵測與自訂 CSV 載入
+├── scripts/
+│   └── update_ieee_oui.py       # 從 IEEE SA 官方 oui.csv 重建離線資料檔之腳本
 ├── nettool/
-│   ├── admin.py             # Windows 管理員權限檢查與 UAC 提權
-│   ├── models.py            # Profile / AppConfig / AdapterSnapshot 資料模型
-│   ├── config_store.py      # config.json 原子讀寫（無變更略過磁碟寫入）
-│   ├── validators.py        # 核心與 UI 共用的單一欄位驗證規則
-│   ├── matcher.py           # 網卡實際狀態與組別自動比對邏輯
-│   ├── network.py           # 原生 Win32 (iphlpapi + winreg) 查詢與 netsh/PS 套用控制
-│   ├── oui.py               # 離線 OUI 廠牌辨識、隨機 MAC 偵測與 oui_custom.csv 載入
-│   ├── _oui_data.py         # 壓縮內嵌之完整 IEEE/Wireshark OUI 離線資料庫
-│   └── ui_qt/
-│       ├── app.py           # PyQt6 應用程式啟動與後端選擇
+│   ├── admin.py                 # Windows 管理員權限檢查與 UAC 提權
+│   ├── models.py                # Profile / AppConfig / AdapterSnapshot 資料模型
+│   ├── config_store.py          # config.json 原子讀寫（無變更略過磁碟寫入）
+│   ├── validators.py            # 核心與 UI 共用的單一欄位驗證規則
+│   ├── matcher.py               # 網卡實際狀態與組別自動比對邏輯
+│   ├── network.py               # 串接 Rust nettool_core 網卡控制與 PowerShell VLAN fallback
+│   ├── oui.py                   # 串接 Rust nettool_core 離線 OUI 介面
+│   └── ui_qt/                   # PySide6 (LGPL-3.0) 桌面介面層
+│       ├── app.py               # PySide6 應用程式啟動與後端選擇
 │       ├── backend_interface.py # UI 與後端抽象介面合約
-│       ├── real_backend.py  # 真實 Windows 網路後端轉接層
-│       ├── mock_backend.py  # 離線開發／測試用模擬後端
-│       ├── main_window.py   # 主視窗、狀態面板、6 組卡片、自動刷新與系統匣
-│       ├── profile_dialog.py# 6 組設定編輯視窗
-│       ├── edge_dock.py     # 螢幕左右貼邊自動收合停靠控制器
-│       ├── net_tools.py     # Ping、C 網段 ICMP+ARP 掃描、Tracert、TCP/TNC Port 掃描
-│       └── pages/           # 手動設定、Ping、Tracert、Port 掃描分頁
+│       ├── real_backend.py      # 真實 Windows 網路後端轉接層
+│       ├── mock_backend.py      # 離線開發／測試用模擬後端
+│       ├── main_window.py       # 主視窗、狀態面板、6 組卡片、自動刷新與系統匣
+│       ├── profile_dialog.py    # 6 組設定編輯視窗
+│       ├── edge_dock.py         # 螢幕左右貼邊自動收合停靠控制器
+│       ├── net_tools.py         # 串接 Rust 掃描引擎與 Ping / Tracert / TNC
+│       └── pages/               # 手動設定、Ping、Tracert、Port 掃描分頁
 └── tests/
-    ├── test_core.py         # 核心驗證、比對、OUI、網段解析、Win32/PS 邏輯離線測試
-    └── test_headless.py     # PyQt6 無頭介面、停靠幾何、自動刷新與工具互動測試
+    ├── test_core.py             # 核心驗證、比對、Rust OUI/掃描/Win32 與網路邏輯測試
+    └── test_headless.py         # PySide6 無頭介面、停靠幾何、自動刷新與工具互動測試
 ```
 
 ---
@@ -166,15 +184,15 @@ NetProfileSwitcher/
   * Gracefully warns when a NIC driver does not support VLAN tagging while still applying IP and DNS.
 * **Dedicated Manual IP/DNS Tab**
   * Directly configure any adapter's static IP, subnet mask (`/24` or dotted decimal), gateway, VLAN ID, and DNS without modifying your 6 saved presets, plus one-click **Read Current**.
-* **Sub-2ms Native Win32 Status Polling & Auto-Refresh**
-  * Uses Windows native `iphlpapi.dll` (`GetAdaptersAddresses`) and Registry (`winreg`) for adapter listing and status reading (**< 2 ms** per refresh, no repeated PowerShell cold starts).
+* **Native Rust Win32 Status Polling & Auto-Refresh**
+  * Powered by a native **Rust core (`nettool_core` via PyO3 `abi3` + `windows-sys`)** calling `GetAdaptersAddresses` and Windows Registry directly in milliseconds without spawning PowerShell.
   * Built-in **Auto-Refresh** (default 3s interval) with diff detection: skips redundant UI repaints when unchanged and instantly reflects link-up/down, DHCP changes, or external edits.
-* **C-Subnet Rapid Sweep (ICMP + ARP Hybrid) & Offline OUI Vendor Lookup**
+* **C-Subnet Rapid Sweep (GIL-Free Rust ICMP + ARP Hybrid) & Offline OUI Vendor Lookup**
   * The Ping tab supports single IP/hostname as well as single Class-C ranges (e.g., `192.168.1.1-254` or `192.168.1.0/24`), strictly enforcing single C-subnet and max 255 IPs to prevent accidental wide scans.
-  * High-concurrency **Windows `IcmpSendEcho` (200ms timeout) + `SendARP`** hybrid discovery detects live LAN devices even when ICMP is blocked by firewalls (`[在線 - 僅ARP]`).
-  * Embedded **40,000+ offline IEEE SA OUI database** powered by Rust (`O(1)` lookup, lazy-loaded at runtime) with random/LAA MAC detection (`2/6/A/E` second nibble) and zero-recompile custom extension via `oui_custom.csv`.
-* **Built-in Tracert & TCP Port Scanner**
-  * Streaming `tracert` and concurrent TCP connect / Windows `Test-NetConnection` port scanner.
+  * Native GIL-free Rust thread pool combining **Windows `IcmpSendEcho` (200ms timeout) + `SendARP`** detects live LAN devices even when ICMP is blocked by firewalls (`[在線 - 僅ARP]`).
+  * Embedded **40,700+ offline IEEE SA OUI database** powered by Rust (`O(1)` lookup, lazy-loaded at runtime) with random/LAA MAC detection (`2/6/A/E` second nibble) and zero-recompile custom extension via `oui_custom.csv`.
+* **Built-in Tracert & GIL-Free Rust TCP Port Scanner**
+  * Streaming `tracert` and high-concurrency Rust TCP connect / Windows `Test-NetConnection` port scanner.
 * **Edge Docking & System Tray**
   * Snap to the left or right screen edge with auto-collapse hover strip, Always-on-Top toggle, and system tray quick switch.
 
@@ -187,7 +205,12 @@ NetProfileSwitcher/
 ### Quick Start
 
 ```powershell
-pip install -r requirements.txt
+pip install -r requirements.txt maturin
+
+# Build & install native Rust core (nettool_core)
+cd rust\nettool_core
+maturin develop --release
+cd ..\..
 
 # Run with UAC elevation
 python main.py
@@ -209,11 +232,14 @@ C0-56-E3,NVR Server
 ### Testing & Packaging
 
 ```powershell
-# Run headless automated tests (no real NIC required)
+# Run Rust core unit tests
+cargo test --manifest-path rust\nettool_core\Cargo.toml --lib
+
+# Run Python core & PySide6 headless automated tests (no real NIC required)
 $env:QT_QPA_PLATFORM = "offscreen"
 python -m pytest -v tests
 
-# Build standalone EXE (--noupx + PE version info + SHA256 Authenticode signing)
+# Build Rust core + standalone EXE + LGPL-friendly portable ZIP + SHA256 Authenticode signing
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 # Sign with a commercial/corporate PFX certificate

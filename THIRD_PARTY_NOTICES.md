@@ -18,6 +18,7 @@ This software incorporates or depends on the following third-party software and 
 
 - **Core Crates**:
   - `pyo3` (MIT OR Apache-2.0) — https://pyo3.rs/
+  - `windows-sys` / `windows-targets` (MIT OR Apache-2.0) — https://github.com/microsoft/windows-rs
   - `flate2` / `miniz_oxide` / `zlib-rs` (MIT / Apache-2.0 / Zlib) — https://github.com/rust-lang/flate2-rs
 - **License Policy**: All direct and transitive Rust crates in `rust/nettool_core` use permissive licenses (MIT, Apache-2.0, BSD, Zlib, or Unicode-3.0). No GPL or AGPL crates are included.
 

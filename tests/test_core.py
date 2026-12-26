@@ -531,6 +531,21 @@ class PingRangeAndSweepTest(unittest.TestCase):
         self.assertEqual(len(online), 1)
         self.assertEqual(online[0]["vendor"], "Hikvision")
 
+    def test_rust_ping_sweep_loopback_real_path(self):
+        import sys
+        import threading
+
+        if sys.platform != "win32":
+            self.skipTest("Windows-only Win32 ICMP test")
+        events = []
+        net_tools.windows_ping_sweep("127.0.0.1", ["127.0.0.1"], 500, 4, threading.Event(), events.append)
+        self.assertEqual(events[0]["type"], "sweep_start")
+        hosts = [e for e in events if e["type"] == "sweep_host"]
+        self.assertEqual(len(hosts), 1)
+        self.assertTrue(hosts[0]["online"])
+        self.assertEqual(hosts[0]["mode"], "icmp")
+        self.assertEqual(hosts[0]["ttl"], 128)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

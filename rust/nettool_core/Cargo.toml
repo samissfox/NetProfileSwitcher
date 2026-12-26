@@ -13,6 +13,13 @@ crate-type = ["cdylib", "rlib"]
 flate2 = "1.1"
 pyo3 = { version = "0.24", features = ["abi3-py310"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+] }
+
 [features]
 default = []
 extension-module = ["pyo3/extension-module"]

@@ -31,6 +31,8 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable, Optional
 
+import nettool_core
+from nettool import oui as _oui_mod
 from nettool.oui import format_mac, lookup_vendor
 
 from .backend_interface import BackendError
@@ -164,125 +166,17 @@ def windows_ping(target: str, count: int, timeout_ms: int, cancel: threading.Eve
 
 
 # ---------------------------------------------------------------------------
-# 同網段快速範圍輪詢（Windows IcmpSendEcho + SendARP 混合探測）
+# 同網段快速範圍輪詢（由 Rust nettool_core 原生 Win32 IcmpSendEcho + SendARP 驅動）
 # ---------------------------------------------------------------------------
-_SWEEP_PAYLOAD = b"nettool_sweep_probe_123456789012"
-_WIN_API_LOCK = threading.Lock()
-_WIN_IPHLPAPI = None
-_ICMP_REPLY_CLS = None
-
-
-def _init_win_iphlpapi():
-    global _WIN_IPHLPAPI, _ICMP_REPLY_CLS
-    if _WIN_IPHLPAPI is not None:
-        return _WIN_IPHLPAPI, _ICMP_REPLY_CLS
-    with _WIN_API_LOCK:
-        if _WIN_IPHLPAPI is not None:
-            return _WIN_IPHLPAPI, _ICMP_REPLY_CLS
-        import ctypes
-        from ctypes import wintypes
-
-        class _IpOptionInformation(ctypes.Structure):
-            _fields_ = [
-                ("Ttl", ctypes.c_ubyte),
-                ("Tos", ctypes.c_ubyte),
-                ("Flags", ctypes.c_ubyte),
-                ("OptionsSize", ctypes.c_ubyte),
-                ("OptionsData", ctypes.c_void_p),
-            ]
-
-        class _IcmpEchoReply(ctypes.Structure):
-            _fields_ = [
-                ("Address", ctypes.c_uint32),
-                ("Status", ctypes.c_uint32),
-                ("RoundTripTime", ctypes.c_uint32),
-                ("DataSize", ctypes.c_uint16),
-                ("Reserved", ctypes.c_uint16),
-                ("Data", ctypes.c_void_p),
-                ("Options", _IpOptionInformation),
-            ]
-
-        dll = ctypes.windll.iphlpapi
-        dll.IcmpCreateFile.restype = wintypes.HANDLE
-        dll.IcmpCloseHandle.argtypes = [wintypes.HANDLE]
-        dll.IcmpCloseHandle.restype = wintypes.BOOL
-        dll.IcmpSendEcho.argtypes = [
-            wintypes.HANDLE,
-            ctypes.c_uint32,
-            ctypes.c_void_p,
-            ctypes.c_uint16,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_uint32,
-            ctypes.c_uint32,
-        ]
-        dll.IcmpSendEcho.restype = ctypes.c_uint32
-        dll.SendARP.argtypes = [
-            ctypes.c_uint32,
-            ctypes.c_uint32,
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_uint32),
-        ]
-        dll.SendARP.restype = ctypes.c_uint32
-        _WIN_IPHLPAPI = dll
-        _ICMP_REPLY_CLS = _IcmpEchoReply
-        return dll, _IcmpEchoReply
-
-
 def probe_icmp_win32(ip: str, timeout_ms: int = 200) -> tuple[bool, Optional[float], Optional[int]]:
-    """使用 Windows IcmpSendEcho 單次探測。回傳 (是否成功, RTT ms, TTL)。"""
-    import ctypes
-
-    dll, reply_cls = _init_win_iphlpapi()
-    dest = int.from_bytes(socket.inet_aton(ip), "little")
-    handle = dll.IcmpCreateFile()
-    if not handle or handle == ctypes.c_void_p(-1).value:
-        return False, None, None
-    try:
-        buf_size = ctypes.sizeof(reply_cls) + len(_SWEEP_PAYLOAD) + 64
-        buf = ctypes.create_string_buffer(buf_size)
-        count = dll.IcmpSendEcho(
-            handle,
-            dest,
-            _SWEEP_PAYLOAD,
-            len(_SWEEP_PAYLOAD),
-            None,
-            buf,
-            buf_size,
-            max(50, int(timeout_ms)),
-        )
-        if count > 0:
-            reply = reply_cls.from_buffer_copy(buf)
-            if reply.Status == 0:
-                return True, float(reply.RoundTripTime), int(reply.Options.Ttl)
-        return False, None, None
-    except OSError:
-        return False, None, None
-    finally:
-        try:
-            dll.IcmpCloseHandle(handle)
-        except OSError:
-            pass
+    """使用 Rust Win32 IcmpSendEcho 單次探測。回傳 (是否成功, RTT ms, TTL)。"""
+    ok, rtt, ttl = nettool_core.probe_icmp(ip, max(50, int(timeout_ms)))
+    return bool(ok), rtt, ttl
 
 
 def probe_arp_win32(ip: str) -> str:
-    """使用 Windows SendARP API 探測同網段 MAC 位址。成功回傳 XX-XX-XX-XX-XX-XX，否則空字串。"""
-    import ctypes
-
-    dll, _ = _init_win_iphlpapi()
-    dest = int.from_bytes(socket.inet_aton(ip), "little")
-    mac_buf = (ctypes.c_ubyte * 8)()
-    mac_len = ctypes.c_uint32(6)
-    try:
-        rc = dll.SendARP(dest, 0, mac_buf, ctypes.byref(mac_len))
-    except OSError:
-        return ""
-    if rc != 0 or mac_len.value != 6:
-        return ""
-    raw = bytes(mac_buf[:6])
-    if raw == b"\x00" * 6 or raw == b"\xff" * 6:
-        return ""
-    return format_mac(raw.hex())
+    """使用 Rust Win32 SendARP API 探測同網段 MAC 位址。成功回傳 XX-XX-XX-XX-XX-XX，否則空字串。"""
+    return str(nettool_core.probe_arp(ip) or "")
 
 
 def probe_lan_host(ip: str, timeout_ms: int = 200,
@@ -321,12 +215,11 @@ def probe_lan_host(ip: str, timeout_ms: int = 200,
 def windows_ping_sweep(target: str, ips: list[str], timeout_ms: int, concurrency: int,
                        cancel: threading.Event, emit: Emit,
                        probe_fn: Optional[Callable[[str, int], dict]] = None) -> None:
-    """高並發（預設 50 執行緒、200ms 逾時）單一 C 網段 ICMP + ARP 快速輪詢。"""
+    """高並發（無 GIL Rust 執行緒池、預設 100 並發、200ms 逾時）單一 C 網段 ICMP + ARP 快速輪詢。"""
     if not ips:
         raise BackendError("沒有可掃描的 IP 位址。")
     workers = max(1, min(int(concurrency or 100), len(ips), 128))
     timeout = max(50, int(timeout_ms or 200))
-    fn = probe_fn or (lambda ip, ms: probe_lan_host(ip, ms))
 
     emit({
         "type": "sweep_start",
@@ -336,6 +229,13 @@ def windows_ping_sweep(target: str, ips: list[str], timeout_ms: int, concurrency
         "concurrency": workers,
     })
 
+    if probe_fn is None:
+        # 確保執行檔同目錄的 oui_custom.csv 已同步載入至 Rust 記憶體
+        _oui_mod._ensure_custom_loaded()
+        nettool_core.ping_sweep(list(ips), timeout, workers, emit, cancel.is_set)
+        return
+
+    # 測試注入自訂 probe_fn 時維持 Python 路徑
     it = iter(ips)
     ex = ThreadPoolExecutor(max_workers=workers)
     try:
@@ -347,7 +247,7 @@ def windows_ping_sweep(target: str, ips: list[str], timeout_ms: int, concurrency
                     ip = next(it)
                 except StopIteration:
                     break
-                pending.add(ex.submit(fn, ip, timeout))
+                pending.add(ex.submit(probe_fn, ip, timeout))
 
         _submit_more()
         while pending:
@@ -443,73 +343,29 @@ def windows_tracert(target: str, max_hops: int, timeout_ms: int, resolve: bool,
 
 
 # ---------------------------------------------------------------------------
-# TCP connect 掃描
+# TCP connect 掃描（由 Rust nettool_core 無 GIL 執行緒池驅動）
 # ---------------------------------------------------------------------------
-_REFUSED = {errno.ECONNREFUSED, 10061}          # 10061 = WSAECONNREFUSED
-
-
 def probe_tcp(ip: str, port: int, timeout_s: float) -> tuple[str, float]:
-    """回傳 (open|closed|filtered, 耗時 ms)。closed = 對方回 RST；filtered = 逾時/無回應。
-
-    Windows 上對已設 timeout 的 socket 呼叫 connect_ex 會立刻回傳 WSAEWOULDBLOCK，
-    不會等到 RST 或逾時。改用會阻塞的 connect()，才能分出關閉與過濾。
-    """
-    t0 = time.monotonic()
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(timeout_s)
-    rc = -1
-    try:
-        s.connect((ip, int(port)))
-        rc = 0
-    except ConnectionRefusedError:
-        rc = errno.ECONNREFUSED
-    except socket.timeout:
-        rc = -1
-    except OSError as exc:
-        rc = exc.errno if exc.errno is not None else -1
-        if getattr(exc, "winerror", None) in _REFUSED:
-            rc = 10061
-    finally:
-        try:
-            s.close()
-        except OSError:
-            pass
-    ms = (time.monotonic() - t0) * 1000
-    if rc == 0:
-        return "open", ms
-    if rc in _REFUSED:
-        return "closed", ms
-    return "filtered", ms
+    """回傳 (open|closed|filtered, 耗時 ms)。closed = 對方回 RST；filtered = 逾時/無回應。"""
+    timeout_ms = max(50, int(round(float(timeout_s) * 1000)))
+    state, ms = nettool_core.probe_tcp(ip, int(port), timeout_ms)
+    return str(state), float(ms)
 
 
 def tcp_scan(target: str, ports: list[int], timeout_ms: int, concurrency: int,
              cancel: threading.Event, emit: Emit):
     ip = resolve_ipv4(target)
     emit({"type": "start", "target": target, "ip": ip, "total": len(ports)})
-    timeout_s = max(0.05, timeout_ms / 1000)
-    workers = max(1, min(int(concurrency), 512, len(ports) or 1))
-    it = iter(ports)
-    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scan")
-    pending = {}
-    try:
-        def fill():
-            while len(pending) < workers and not cancel.is_set():
-                p = next(it, None)
-                if p is None:
-                    return
-                pending[pool.submit(probe_tcp, ip, p, timeout_s)] = p
+    if not ports:
+        return
+    timeout = max(50, int(timeout_ms or 400))
+    workers = max(1, min(int(concurrency or 100), 512, len(ports)))
 
-        fill()
-        while pending and not cancel.is_set():
-            done, _ = wait(list(pending), timeout=0.1, return_when=FIRST_COMPLETED)
-            for f in done:
-                port = pending.pop(f)
-                state, ms = f.result()
-                emit({"type": "port", "port": port, "state": state, "ms": round(ms, 1),
-                      "service": service_name(port)})
-            fill()
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    def _emit_with_service(ev: dict) -> None:
+        ev["service"] = service_name(int(ev["port"]))
+        emit(ev)
+
+    nettool_core.tcp_scan(ip, [int(p) for p in ports], timeout, workers, _emit_with_service, cancel.is_set)
 
 
 # ---------------------------------------------------------------------------

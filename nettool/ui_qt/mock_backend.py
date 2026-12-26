@@ -27,13 +27,18 @@ MOCK_ADAPTERS = [
 ADAPTER = "區域連線 2"
 
 
-def _p(pid, name, ip="", mask="", gw="", dns1="", dns2="", vlan=0, adapter=ADAPTER):
+def _p(pid, name, ip="", mask="", gw="", dns1="", dns2="", vlan=0, adapter=ADAPTER,
+       ipv6_mode="keep", ipv6_address="", ipv6_prefix=64, ipv6_gateway="",
+       ipv6_dns_mode="keep", ipv6_dns_primary="", ipv6_dns_secondary=""):
     dhcp = not ip
     return {
         "id": pid, "name": name, "adapter_name": adapter,
         "dhcp_enabled": dhcp, "ip_address": ip, "subnet_mask": mask if ip else "",
         "gateway": gw, "dns_dhcp": dhcp and not dns1,
         "dns_primary": dns1, "dns_secondary": dns2, "vlan_id": vlan,
+        "ipv6_mode": ipv6_mode, "ipv6_address": ipv6_address, "ipv6_prefix": ipv6_prefix,
+        "ipv6_gateway": ipv6_gateway, "ipv6_dns_mode": ipv6_dns_mode,
+        "ipv6_dns_primary": ipv6_dns_primary, "ipv6_dns_secondary": ipv6_dns_secondary,
     }
 
 
@@ -72,6 +77,14 @@ class MockBackend(NetworkBackend):
                 "ip_address": "192.168.50.250", "subnet_mask": "255.255.255.0",
                 "gateway": "192.168.50.1", "dns_dhcp": True,
                 "dns_primary": "192.168.50.1", "dns_secondary": "", "vlan_id": 10,
+                "ipv6_dhcp_enabled": True,
+                "ipv6_address": "2001:db8:50::250",
+                "ipv6_link_local": "fe80::a1b2:c3ff:fe4d:5e6f",
+                "ipv6_prefix": 64,
+                "ipv6_gateway": "fe80::1",
+                "ipv6_dns_dhcp": True,
+                "ipv6_dns_primary": "2001:4860:4860::8888",
+                "ipv6_dns_secondary": "",
             }
         }
 
@@ -118,11 +131,45 @@ class MockBackend(NetworkBackend):
         else:
             d1, d2 = profile.get("dns_primary", ""), profile.get("dns_secondary", "")
         with self._lock:
+            prev = copy.deepcopy(self._state.get(name, {}))
+            v6_mode = (profile.get("ipv6_mode") or "keep").strip().lower()
+            if v6_mode == "auto":
+                v6_dhcp = True
+                v6_ip = f"2001:db8:{vlan or 50}::250"
+                v6_prefix = 64
+                v6_gw = "fe80::1"
+            elif v6_mode == "static":
+                v6_dhcp = False
+                v6_ip = (profile.get("ipv6_address") or "").strip()
+                v6_prefix = int(profile.get("ipv6_prefix") or 64)
+                v6_gw = (profile.get("ipv6_gateway") or "").strip()
+            else:
+                v6_dhcp = bool(prev.get("ipv6_dhcp_enabled", True))
+                v6_ip = prev.get("ipv6_address", "2001:db8:50::250")
+                v6_prefix = int(prev.get("ipv6_prefix") or 64)
+                v6_gw = prev.get("ipv6_gateway", "fe80::1")
+
+            v6_dns_mode = (profile.get("ipv6_dns_mode") or "keep").strip().lower()
+            if v6_dns_mode == "auto":
+                v6_dns_dhcp, v6_d1, v6_d2 = True, "2001:4860:4860::8888", ""
+            elif v6_dns_mode == "static":
+                v6_dns_dhcp = False
+                v6_d1 = (profile.get("ipv6_dns_primary") or "").strip()
+                v6_d2 = (profile.get("ipv6_dns_secondary") or "").strip()
+            else:
+                v6_dns_dhcp = bool(prev.get("ipv6_dns_dhcp", True))
+                v6_d1 = prev.get("ipv6_dns_primary", "2001:4860:4860::8888")
+                v6_d2 = prev.get("ipv6_dns_secondary", "")
+
             self._state[name] = {
                 "adapter_name": name, "description": a["description"], "connected": a["connected"],
                 "dhcp_enabled": bool(profile.get("dhcp_enabled")), "ip_address": ip,
                 "subnet_mask": mask, "gateway": gw, "dns_dhcp": bool(profile.get("dns_dhcp")),
                 "dns_primary": d1, "dns_secondary": d2, "vlan_id": vlan_val,
+                "ipv6_dhcp_enabled": v6_dhcp, "ipv6_address": v6_ip,
+                "ipv6_link_local": prev.get("ipv6_link_local", "fe80::a1b2:c3ff:fe4d:5e6f"),
+                "ipv6_prefix": v6_prefix, "ipv6_gateway": v6_gw,
+                "ipv6_dns_dhcp": v6_dns_dhcp, "ipv6_dns_primary": v6_d1, "ipv6_dns_secondary": v6_d2,
             }
         return {"ok": True, "warnings": warnings}
 
@@ -142,10 +189,11 @@ class MockBackend(NetworkBackend):
         d = sec * self.tool_speed
         return cancel.wait(d) if d > 0 else cancel.is_set()
 
-    def ping(self, target, count, timeout_ms, cancel, emit):
-        ip = _fake_resolve(target)
+    def ping(self, target, count, timeout_ms, cancel, emit, family="auto"):
+        ip = _fake_resolve(target, family=family)
         emit({"type": "start", "target": target, "ip": ip, "bytes": 32})
         kind = _kind(ip)
+        is_v6 = ":" in ip
         seq = 0
         while not cancel.is_set() and (count <= 0 or seq < count):
             seq += 1
@@ -156,12 +204,43 @@ class MockBackend(NetworkBackend):
                 emit({"type": "timeout", "seq": seq, "message": "要求等候逾時"})
                 continue
             if kind == "lan":
-                t, ttl = rnd.choice([0.0, 0.0, 1.0, 1.0, 2.0]), 64
+                t, ttl = rnd.choice([0.0, 0.0, 1.0, 1.0, 2.0]), (None if is_v6 else 64)
             else:
-                t, ttl = float(rnd.randint(8, 15)), 117
+                t, ttl = float(rnd.randint(8, 15)), (None if is_v6 else 117)
             emit({"type": "reply", "seq": seq, "ip": ip, "bytes": 32, "time_ms": t, "ttl": ttl})
             if (count <= 0 or seq < count) and self._wait(cancel, 1.0):
                 return
+
+    def ping_ndp(self, target, timeout_ms, cancel, emit):
+        from nettool.oui import format_mac, lookup_vendor
+
+        mock_neighbors = [
+            ("fe80::1", "icmp6", 0.0, "00-13-49-10-20-01"),
+            ("2001:db8:50::20", "icmp6", 1.0, "00-11-32-AA-BB-20"),
+            ("fe80::c056:e3ff:fe11:2233", "ndp_only", None, "C0-56-E3-11-22-33"),
+            ("fe80::d812:34ff:fe56:789a", "ndp_only", None, "DA-12-34-56-78-9A"),
+            ("2001:db8:50::250", "icmp6", 0.0, "FC-AA-14-00-00-02"),
+        ]
+        emit({
+            "type": "ndp_start",
+            "target": target or "ff02::1",
+            "total": len(mock_neighbors),
+            "timeout_ms": int(timeout_ms or 500),
+        })
+        for ip6, mode, rtt, raw_mac in mock_neighbors:
+            if cancel.is_set() or self._wait(cancel, 0.05):
+                return
+            mac = format_mac(raw_mac)
+            emit({
+                "type": "sweep_host",
+                "ip": ip6,
+                "online": True,
+                "mode": mode,
+                "time_ms": rtt,
+                "ttl": None,
+                "mac": mac,
+                "vendor": lookup_vendor(mac),
+            })
 
     def ping_sweep(self, target, ips, timeout_ms, concurrency, cancel, emit):
         from nettool.oui import format_mac, lookup_vendor
@@ -209,8 +288,8 @@ class MockBackend(NetworkBackend):
                 else:
                     emit({"type": "sweep_host", "ip": ip, "online": False})
 
-    def tracert(self, target, max_hops, timeout_ms, resolve, cancel, emit):
-        ip = _fake_resolve(target)
+    def tracert(self, target, max_hops, timeout_ms, resolve, cancel, emit, family="auto"):
+        ip = _fake_resolve(target, family=family)
         emit({"type": "start", "target": target, "ip": ip, "max_hops": max_hops})
         kind = _kind(ip)
         if kind == "lan":
@@ -237,9 +316,9 @@ class MockBackend(NetworkBackend):
                 emit({"type": "hop", "hop": hop, "rtts": [None] * 3, "ip": "", "host": ""})
         emit({"type": "done", "reached": kind != "dead" and len(route) <= max_hops})
 
-    def scan_ports(self, target, ports, timeout_ms, concurrency, cancel, emit, mode="connect"):
+    def scan_ports(self, target, ports, timeout_ms, concurrency, cancel, emit, mode="connect", family="auto"):
         from .net_tools import service_name
-        ip = _fake_resolve(target)
+        ip = _fake_resolve(target, family=family)
         emit({"type": "start", "target": target, "ip": ip, "total": len(ports), "mode": mode})
         if mode == "tnc":
             emit({"type": "dns", "name": target, "ip": ip, "addresses": [ip], "succeeded": True})
@@ -305,18 +384,35 @@ WAN_ROUTE = [
 
 
 def _is_ip(t):
-    from .validators import is_ipv4
-    return is_ipv4(t)
+    from .validators import is_ipv4, is_ipv6
+    return is_ipv4(t) or is_ipv6(t, allow_zone=True)
 
 
-def _fake_resolve(target: str) -> str:
+FAKE_DNS6 = {
+    "google.com": "2404:6800:4012:4::200e",
+    "www.google.com": "2404:6800:4012:4::2004",
+    "dns.google": "2001:4860:4860::8888",
+    "localhost": "::1",
+    "nas.local": "2001:db8:50::20",
+}
+
+
+def _fake_resolve(target: str, family: str = "auto") -> str:
+    from .validators import is_ipv6, normalize_ipv6
     t = (target or "").strip().lower()
+    if is_ipv6(t, allow_zone=True):
+        return normalize_ipv6(t)
     if _is_ip(t):
         return t
-    if t in FAKE_DNS:
-        return FAKE_DNS[t]
     if t.endswith(".invalid") or "nohost" in t:
         raise BackendError(f"無法解析主機名稱「{target}」，請確認名稱或 DNS 設定。")
+    if family == "ipv6":
+        if t in FAKE_DNS6:
+            return FAKE_DNS6[t]
+        h = hashlib.md5(t.encode()).digest()
+        return f"2001:db8:{h[0]:x}::{h[1]:x}{h[2]:02x}"
+    if t in FAKE_DNS:
+        return FAKE_DNS[t]
     h = hashlib.md5(t.encode()).digest()
     return f"104.{h[0] % 200 + 16}.{h[1]}.{h[2] % 250 + 1}"
 
@@ -325,6 +421,6 @@ def _kind(ip: str) -> str:
     """lan = 區網（<1~2ms）；dead = 不通；wan = 網際網路。"""
     if ip.startswith(("192.168.60.", "10.255.")) or ip.endswith(".254.254"):
         return "dead"
-    if ip.startswith(("192.168.", "10.", "172.16.", "127.")):
+    if ip.startswith(("192.168.", "10.", "172.16.", "127.", "fe80:", "fd", "fc", "2001:db8:50:", "::1")):
         return "lan"
     return "wan"

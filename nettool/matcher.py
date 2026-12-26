@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .models import AdapterSnapshot, Profile
-from .validators import is_ipv4, normalize_mask
+from .validators import is_ipv4, normalize_ipv6, normalize_mask
 
 
 def _ip(value: str) -> str:
@@ -31,12 +31,58 @@ def _dns_list(profile: Profile) -> list[str]:
     return values
 
 
+def _ip6(value: str) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    return normalize_ipv6(text)
+
+
+def _dns6_list(profile: Profile) -> list[str]:
+    values = []
+    p1 = _ip6(profile.ipv6_dns_primary)
+    p2 = _ip6(profile.ipv6_dns_secondary)
+    if p1:
+        values.append(p1)
+    if p2:
+        values.append(p2)
+    return values
 def _actual_vlan(snapshot: AdapterSnapshot) -> int | None:
     if not snapshot.vlan_supported:
         return None
     if snapshot.vlan_id is None:
         return 0
     return int(snapshot.vlan_id)
+
+
+def _ipv6_matches(snapshot: AdapterSnapshot, profile: Profile) -> bool:
+    mode = (profile.ipv6_mode or "keep").strip().lower()
+    if mode == "auto":
+        if not snapshot.ipv6_dhcp_enabled:
+            return False
+    elif mode == "static":
+        if snapshot.ipv6_dhcp_enabled:
+            return False
+        if _ip6(snapshot.ipv6_address) != _ip6(profile.ipv6_address):
+            return False
+        if int(snapshot.ipv6_prefix or 0) != int(profile.ipv6_prefix or 64):
+            return False
+        if _ip6(snapshot.ipv6_gateway) != _ip6(profile.ipv6_gateway):
+            return False
+
+    dns_mode = (profile.ipv6_dns_mode or "keep").strip().lower()
+    if dns_mode == "auto":
+        if not snapshot.ipv6_dns_dhcp:
+            return False
+    elif dns_mode == "static":
+        expected = _dns6_list(profile)
+        actual = [_ip6(item) for item in (snapshot.ipv6_dns_servers or []) if item.strip()]
+        if not expected:
+            if not snapshot.ipv6_dns_dhcp and actual:
+                return False
+        elif snapshot.ipv6_dns_dhcp or actual != expected:
+            return False
+    return True
 
 
 def snapshot_matches(snapshot: AdapterSnapshot, profile: Profile, ignore_vlan: bool = False) -> bool:
@@ -66,6 +112,9 @@ def snapshot_matches(snapshot: AdapterSnapshot, profile: Profile, ignore_vlan: b
     else:
         if snapshot.dns_dhcp or actual_dns != expected_dns:
             return False
+
+    if not _ipv6_matches(snapshot, profile):
+        return False
 
     if ignore_vlan:
         return True
@@ -115,6 +164,36 @@ def mismatch_reasons(
         else:
             actual = " / ".join(actual_dns) if actual_dns else "未設定"
         reasons.append(f"DNS 預期 {expected}，實際 {actual}")
+
+    ipv6_mode = (profile.ipv6_mode or "keep").strip().lower()
+    if ipv6_mode == "auto":
+        if not snapshot.ipv6_dhcp_enabled:
+            reasons.append("IPv6 模式預期自動取得，實際為固定靜態")
+    elif ipv6_mode == "static":
+        if snapshot.ipv6_dhcp_enabled:
+            reasons.append("IPv6 模式預期固定靜態，實際為自動取得")
+        else:
+            if _ip6(snapshot.ipv6_address) != _ip6(profile.ipv6_address):
+                reasons.append(f"IPv6 預期 {profile.ipv6_address or '未設定'}，實際 {snapshot.ipv6_address or '未設定'}")
+            if int(snapshot.ipv6_prefix or 0) != int(profile.ipv6_prefix or 64):
+                reasons.append(f"IPv6 前置預期 /{profile.ipv6_prefix}，實際 /{snapshot.ipv6_prefix or 0}")
+            if _ip6(snapshot.ipv6_gateway) != _ip6(profile.ipv6_gateway):
+                reasons.append(f"IPv6 閘道預期 {profile.ipv6_gateway or '未設定'}，實際 {snapshot.ipv6_gateway or '未設定'}")
+
+    ipv6_dns_mode = (profile.ipv6_dns_mode or "keep").strip().lower()
+    if ipv6_dns_mode == "auto":
+        if not snapshot.ipv6_dns_dhcp:
+            reasons.append("IPv6 DNS 預期自動取得，實際為固定")
+    elif ipv6_dns_mode == "static":
+        expected6 = _dns6_list(profile)
+        actual6 = [_ip6(item) for item in (snapshot.ipv6_dns_servers or []) if item.strip()]
+        if not expected6:
+            if not snapshot.ipv6_dns_dhcp and actual6:
+                reasons.append("IPv6 DNS 預期空白，實際仍有固定 DNS")
+        elif snapshot.ipv6_dns_dhcp or actual6 != expected6:
+            exp_s = " / ".join(expected6)
+            act_s = "自動取得" if snapshot.ipv6_dns_dhcp else (" / ".join(actual6) or "未設定")
+            reasons.append(f"IPv6 DNS 預期 {exp_s}，實際 {act_s}")
 
     if not ignore_vlan:
         profile_vlan = int(profile.vlan_id or 0)

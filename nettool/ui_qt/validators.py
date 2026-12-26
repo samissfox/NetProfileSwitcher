@@ -7,13 +7,18 @@ import re
 from typing import Optional
 
 from ..validators import (
+    COMMON_IPV6_PREFIXES,
     _CIDR_RE as CIDR_RE,
     _IPV4_RE as IPV4_RE,
     _MASK_WITH_CIDR_RE as MASK_WITH_CIDR_RE,
     is_ipv4,
+    is_ipv6,
     mask_to_prefix as _core_mask_to_prefix,
+    normalize_ipv6,
     normalize_mask,
+    parse_ipv6_prefix,
     prefix_to_mask,
+    validate_ipv6_prefix,
     validate_profile_dict,
     validate_vlan,
 )
@@ -46,10 +51,12 @@ HOST_LABEL_RE = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 
 
 def validate_host(text: str) -> Optional[str]:
-    """IPv4 或主機名稱（RFC 1123）。合法回傳 None，否則回傳錯誤訊息。"""
+    """IPv4、IPv6 或主機名稱（RFC 1123）。合法回傳 None，否則回傳錯誤訊息。"""
     t = (text or "").strip()
     if not t:
         return "請輸入目標 IP 或主機名稱"
+    if ":" in t:
+        return None if is_ipv6(t, allow_zone=True) else "IPv6 位址格式不正確（例：2001:db8::1 或 fe80::1）"
     if re.fullmatch(r"[\d.]+", t):                  # 全數字 → 必須是合法 IPv4
         return None if is_ipv4(t) else "IPv4 格式不正確（每段 0–255）"
     if len(t) > 253 or " " in t:
@@ -176,11 +183,28 @@ def parse_ping_range(text: str) -> list[str]:
     return [f"{prefix3}.{oct4}" for oct4 in range(start_octet, end_octet + 1)]
 
 
+def is_ipv6_ndp_target(text: str) -> bool:
+    """判斷輸入是否為 IPv6 同網段鄰居探索目標（ff02::1 或 ndp）。"""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    if t in {"ndp", "ff02::1"}:
+        return True
+    if t.startswith("ff02::1%"):
+        return True
+    if is_ipv6(t, allow_zone=True):
+        base = t.split("%", 1)[0].strip("[]")
+        return normalize_ipv6(base) == "ff02::1"
+    return False
+
+
 def validate_ping_target(text: str) -> Optional[str]:
-    """驗證 Ping 目標：支援單一 IPv4 / 主機名稱，或單一 C 網段範圍。"""
+    """驗證 Ping 目標：支援單一 IPv4 / IPv6 / 主機名稱、單一 IPv4 C 網段範圍，或 ff02::1（IPv6 NDP 鄰居探索）。"""
     t = (text or "").strip()
     if not t:
         return "請輸入目標 IP、主機名稱或 C 網段範圍"
+    if is_ipv6_ndp_target(t):
+        return None
     if is_ping_range(t):
         try:
             parse_ping_range(t)

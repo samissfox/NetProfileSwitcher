@@ -28,6 +28,7 @@ def _call(fn):
 
 def _status_dict(snapshot: AdapterSnapshot) -> dict:
     dns = list(snapshot.dns_servers or [])
+    dns6 = list(snapshot.ipv6_dns_servers or [])
     if snapshot.vlan_supported:
         vlan_id = 0 if snapshot.vlan_id is None else int(snapshot.vlan_id)
     else:
@@ -44,6 +45,14 @@ def _status_dict(snapshot: AdapterSnapshot) -> dict:
         "dns_primary": dns[0] if dns else "",
         "dns_secondary": dns[1] if len(dns) > 1 else "",
         "vlan_id": vlan_id,
+        "ipv6_dhcp_enabled": bool(snapshot.ipv6_dhcp_enabled),
+        "ipv6_address": snapshot.ipv6_address or "",
+        "ipv6_link_local": snapshot.ipv6_link_local or "",
+        "ipv6_prefix": int(snapshot.ipv6_prefix or 0),
+        "ipv6_gateway": snapshot.ipv6_gateway or "",
+        "ipv6_dns_dhcp": bool(snapshot.ipv6_dns_dhcp),
+        "ipv6_dns_primary": dns6[0] if dns6 else "",
+        "ipv6_dns_secondary": dns6[1] if len(dns6) > 1 else "",
     }
 
 
@@ -53,6 +62,14 @@ def _snapshot_from_status(status: dict) -> AdapterSnapshot:
         for x in (
             (status.get("dns_primary") or "").strip(),
             (status.get("dns_secondary") or "").strip(),
+        )
+        if x
+    ]
+    dns6_servers = [
+        x
+        for x in (
+            (status.get("ipv6_dns_primary") or "").strip(),
+            (status.get("ipv6_dns_secondary") or "").strip(),
         )
         if x
     ]
@@ -72,6 +89,13 @@ def _snapshot_from_status(status: dict) -> AdapterSnapshot:
         dns_servers=dns_servers,
         vlan_supported=vlan_supported,
         vlan_id=vlan_id,
+        ipv6_dhcp_enabled=bool(status.get("ipv6_dhcp_enabled", True)),
+        ipv6_address=(status.get("ipv6_address") or "").strip(),
+        ipv6_link_local=(status.get("ipv6_link_local") or "").strip(),
+        ipv6_prefix=int(status.get("ipv6_prefix") or 0),
+        ipv6_gateway=(status.get("ipv6_gateway") or "").strip(),
+        ipv6_dns_dhcp=bool(status.get("ipv6_dns_dhcp", True)),
+        ipv6_dns_servers=dns6_servers,
     )
 
 

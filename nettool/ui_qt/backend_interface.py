@@ -50,6 +50,15 @@ class AdapterStatus(TypedDict, total=False):
     dns_primary: str
     dns_secondary: str
     vlan_id: Optional[int]   # None = 網卡不支援 / 無法讀取 → UI 顯示 N/A
+    # IPv6 雙堆疊欄位（向下相容，可省略）
+    ipv6_dhcp_enabled: bool
+    ipv6_address: str
+    ipv6_link_local: str
+    ipv6_prefix: int
+    ipv6_gateway: str
+    ipv6_dns_dhcp: bool
+    ipv6_dns_primary: str
+    ipv6_dns_secondary: str
 
 
 class ApplyResult(TypedDict, total=False):
@@ -77,6 +86,7 @@ DEFAULT_APP_SETTINGS: dict[str, Any] = {
     "tools": None,              # 網路工具的上次輸入，見 DEFAULT_TOOLS
     "auto_refresh": True,       # 是否啟用背景自動刷新網卡狀態
     "auto_refresh_interval_ms": 3000,  # 自動刷新間隔（毫秒，1000~60000）
+    "ip_view_mode": "v4",       # "v4" | "v6" 側邊撥桿目前顯示協議
 }
 
 DEFAULT_TOOLS: dict[str, Any] = {
@@ -101,6 +111,13 @@ def blank_profile(pid: int) -> dict:
         "dns_primary": "",
         "dns_secondary": "",
         "vlan_id": 0,
+        "ipv6_mode": "keep",
+        "ipv6_address": "",
+        "ipv6_prefix": 64,
+        "ipv6_gateway": "",
+        "ipv6_dns_mode": "keep",
+        "ipv6_dns_primary": "",
+        "ipv6_dns_secondary": "",
     }
 
 
@@ -218,12 +235,12 @@ class NetworkBackend(ABC):
     # Port 掃描用純 socket TCP connect（跨平台）。見 net_tools.py；不需要可直接沿用。
 
     def ping(self, target: str, count: int, timeout_ms: int,
-             cancel: threading.Event, emit: Emit) -> None:
-        """count <= 0 → 連續 Ping 直到取消。"""
+             cancel: threading.Event, emit: Emit, family: str = "auto") -> None:
+        """count <= 0 → 連續 Ping 直到取消。family: 'auto' | 'ipv4' | 'ipv6'。"""
         if sys.platform != "win32":
             raise BackendError("Ping 預設實作使用 Windows ping.exe；請在 Windows 執行或覆寫此方法。")
         from .net_tools import windows_ping
-        windows_ping(target, count, timeout_ms, cancel, emit)
+        windows_ping(target, count, timeout_ms, cancel, emit, family=family)
 
     def ping_sweep(self, target: str, ips: list[str], timeout_ms: int, concurrency: int,
                    cancel: threading.Event, emit: Emit) -> None:
@@ -233,15 +250,24 @@ class NetworkBackend(ABC):
         from .net_tools import windows_ping_sweep
         windows_ping_sweep(target, ips, timeout_ms, concurrency, cancel, emit)
 
+    def ping_ndp(self, target: str, timeout_ms: int,
+                 cancel: threading.Event, emit: Emit) -> None:
+        """IPv6 同網段鄰居探索（ICMPv6 Multicast + Windows NDP 鄰居表 + 離線 OUI）。"""
+        if sys.platform != "win32":
+            raise BackendError("IPv6 鄰居探索預設使用 Windows NDP API；請在 Windows 執行或覆寫此方法。")
+        from .net_tools import windows_ndp_discover
+        windows_ndp_discover(target, timeout_ms, cancel, emit)
+
     def tracert(self, target: str, max_hops: int, timeout_ms: int, resolve: bool,
-                cancel: threading.Event, emit: Emit) -> None:
+                cancel: threading.Event, emit: Emit, family: str = "auto") -> None:
         if sys.platform != "win32":
             raise BackendError("Tracert 預設實作使用 Windows tracert.exe；請在 Windows 執行或覆寫此方法。")
         from .net_tools import windows_tracert
-        windows_tracert(target, max_hops, timeout_ms, resolve, cancel, emit)
+        windows_tracert(target, max_hops, timeout_ms, resolve, cancel, emit, family=family)
 
     def scan_ports(self, target: str, ports: list, timeout_ms: int, concurrency: int,
-                   cancel: threading.Event, emit: Emit, mode: str = "connect") -> None:
+                   cancel: threading.Event, emit: Emit, mode: str = "connect",
+                   family: str = "auto") -> None:
         if mode == "tnc":
             if sys.platform != "win32":
                 raise BackendError("Test-NetConnection 只支援 Windows。")
@@ -249,7 +275,7 @@ class NetworkBackend(ABC):
             tnc_scan(target, ports, cancel, emit)
             return
         from .net_tools import tcp_scan
-        tcp_scan(target, ports, timeout_ms, concurrency, cancel, emit)
+        tcp_scan(target, ports, timeout_ms, concurrency, cancel, emit, family=family)
 
     # ---- 比對 --------------------------------------------------------------
     def detect_active_profile(self, status: AdapterStatus, profiles: list[dict],
@@ -348,4 +374,36 @@ def profile_matches(p: dict, st: AdapterStatus) -> bool:
             return False
         if want_dns != have_dns:
             return False
+
+    # IPv6 比對（ipv6_mode == "keep" 時略過）
+    from .validators import normalize_ipv6
+    v6_mode = _s(p.get("ipv6_mode")).lower() or "keep"
+    if v6_mode == "auto":
+        if "ipv6_dhcp_enabled" in st and not bool(st.get("ipv6_dhcp_enabled")):
+            return False
+    elif v6_mode == "static":
+        if "ipv6_dhcp_enabled" in st and bool(st.get("ipv6_dhcp_enabled")):
+            return False
+        if normalize_ipv6(_s(p.get("ipv6_address"))) != normalize_ipv6(_s(st.get("ipv6_address"))):
+            return False
+        if int(p.get("ipv6_prefix") or 64) != int(st.get("ipv6_prefix") or 0):
+            return False
+        if normalize_ipv6(_s(p.get("ipv6_gateway"))) != normalize_ipv6(_s(st.get("ipv6_gateway"))):
+            return False
+
+    v6_dns_mode = _s(p.get("ipv6_dns_mode")).lower() or "keep"
+    if v6_dns_mode == "auto":
+        if "ipv6_dns_dhcp" in st and not bool(st.get("ipv6_dns_dhcp")):
+            return False
+    elif v6_dns_mode == "static":
+        want6 = [normalize_ipv6(x) for x in (_s(p.get("ipv6_dns_primary")), _s(p.get("ipv6_dns_secondary"))) if x]
+        have6 = [normalize_ipv6(x) for x in (_s(st.get("ipv6_dns_primary")), _s(st.get("ipv6_dns_secondary"))) if x]
+        if not want6:
+            if "ipv6_dns_dhcp" in st and not bool(st.get("ipv6_dns_dhcp")) and have6:
+                return False
+        else:
+            if "ipv6_dns_dhcp" in st and bool(st.get("ipv6_dns_dhcp")):
+                return False
+            if want6 != have6:
+                return False
     return True

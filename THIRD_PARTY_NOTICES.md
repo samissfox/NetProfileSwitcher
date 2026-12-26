@@ -1,40 +1,37 @@
-# Third-Party Notices / 第三方套件與資料授權聲明
+# Third-Party Notices / 第三方元件與資料來源聲明
 
-This project (**NetProfileSwitcher**) is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for the full license text.
+This project (**NetProfileSwitcher**) is licensed under the **MIT License**. See [LICENSE](LICENSE) for the full license text.
 
 This software incorporates or depends on the following third-party software and datasets:
 
 ---
 
-## 1. PyQt6
+## 1. PySide6 (Qt for Python) & Qt 6
 
-- **Project**: PyQt6 (Python bindings for Qt 6)
-- **Copyright**: Riverbank Computing Limited
-- **License**: GNU General Public License v3.0 (GPL-3.0)
-- **Website**: https://www.riverbankcomputing.com/software/pyqt/
-- **Notes**: Used as the desktop GUI framework under `nettool/ui_qt/`.
-
-## 2. Qt 6
-
-- **Project**: Qt Framework (`PyQt6-Qt6`)
+- **Project**: PySide6 / Shiboken6 / Qt 6 (`PySide6-Essentials`)
 - **Copyright**: The Qt Company Ltd. and contributors
-- **License**: GNU Lesser General Public License v3.0 (LGPL-3.0) / GNU General Public License v3.0 (GPL-3.0)
-- **Website**: https://www.qt.io/
+- **License**: GNU Lesser General Public License v3.0 (LGPL-3.0)
+- **Website**: https://www.qt.io/qt-for-python
+- **Notes**: Used as the desktop GUI framework under `nettool/ui_qt/`. In accordance with LGPL-3.0, complete source code and build scripts (`build.ps1`) are provided so users may relink or replace Qt / PySide6 libraries, and portable `--onedir` distributions keep Qt shared libraries replaceable.
 
-## 3. Wireshark `manuf` OUI Database & IEEE OUI Registry
+## 2. Rust Core Crates (`rust/nettool_core`)
 
-- **Source**: Wireshark `manuf` file (`https://www.wireshark.org/download/automated/data/manuf`), compiled from the IEEE Standards Association OUI registry (`https://standards-oui.ieee.org/`) and Wireshark community assignments.
-- **Copyright**: Wireshark Foundation and contributors; IEEE Standards Association (for underlying OUI registrations).
-- **License**: GNU General Public License v2.0 or later (GPL-2.0-or-later), compatible with GPL-3.0.
-- **Website**: https://www.wireshark.org/
-- **Usage in this project**: Transformed and compressed into `nettool/_oui_data.py` for offline MAC address vendor identification (`nettool/oui.py`), with concise brand-name normalization and explicit mappings for common industrial/surveillance/virtualization OUIs.
+- **Core Crates**:
+  - `pyo3` (MIT OR Apache-2.0) — https://pyo3.rs/
+  - `flate2` / `miniz_oxide` / `zlib-rs` (MIT / Apache-2.0 / Zlib) — https://github.com/rust-lang/flate2-rs
+- **License Policy**: All direct and transitive Rust crates in `rust/nettool_core` use permissive licenses (MIT, Apache-2.0, BSD, Zlib, or Unicode-3.0). No GPL or AGPL crates are included.
+
+## 3. IEEE SA Official OUI Registry (`oui.csv`)
+
+- **Source**: IEEE Standards Association Registration Authority — MA-L (OUI) Public Listing (`https://standards-oui.ieee.org/oui/oui.csv`).
+- **Usage in this project**: Processed directly via `scripts/update_ieee_oui.py` into `rust/nettool_core/data/oui_ieee.zlib` for offline MAC address vendor identification (`rust/nettool_core/src/oui.rs`), with concise brand-name normalization for common surveillance, networking, NAS, virtualization, and PC hardware vendors. No GPL-licensed third-party OUI compilation (such as Wireshark `manuf`) is used.
 
 ## 4. PyInstaller (Build-Time Packaging Tool)
 
 - **Project**: PyInstaller
 - **License**: GNU General Public License v2.0 (or later) with the PyInstaller Bootloader Exception
 - **Website**: https://pyinstaller.org/
-- **Notes**: Used only at build time (`build.ps1`) to bundle the application into a standalone Windows executable.
+- **Notes**: Used only at build time (`build.ps1`) to package the application for Windows.
 
 ## 5. Python & Python Standard Library
 
@@ -45,6 +42,6 @@ This software incorporates or depends on the following third-party software and 
 
 ---
 
-## Notice / 附註
+## Notice / 備註
 
-All trademarks, brand names, and product names referenced in the offline OUI vendor database (such as ASUS, Cisco, Dahua, Gigabyte, Hikvision, Intel, Realtek, Synology, QNAP, Zyxel, etc.) are the property of their respective owners and are used solely for hardware identification purposes.
+All trademarks, brand names, and product names referenced in the offline OUI vendor database (such as ASUS, Cisco, Dahua, Gigabyte, Hikvision, Intel, MikroTik, Realtek, Synology, QNAP, Zyxel, etc.) are the property of their respective owners and are used solely for hardware identification purposes.

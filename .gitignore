@@ -12,10 +12,13 @@ htmlcov/
 venv/
 ENV/
 
-# Build & PyInstaller artifacts
+# Build & PyInstaller / Rust artifacts
 build/
 dist/
 *.manifest
+*.pyd
+*.whl
+rust/*/target/
 
 # Runtime user config, logs, and custom local OUI overrides
 config.json

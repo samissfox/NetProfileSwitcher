@@ -1,12 +1,12 @@
 # NetProfileSwitcher — 網路設定快速切換工具
 
-> Windows 10 / 11 桌面端網路設定快速切換與現場診斷工具箱（PyQt6 + 原生 Win32 API）。
+> Windows 10 / 11 桌面端網路設定快速切換與現場診斷工具箱（PySide6 + Rust / 原生 Win32 API）。
 >
-> A fast, portable Windows 10/11 network profile switcher & field diagnostics toolbox built with PyQt6 and native Win32 APIs.
+> A fast, portable Windows 10/11 network profile switcher & field diagnostics toolbox built with PySide6, Rust (`nettool_core`), and native Win32 APIs.
 
 **Language / 語言**：[繁體中文](#繁體中文) ｜ [English](#english)
 
-**License**：[GNU GPL v3.0](LICENSE) ｜ **Third-Party Notices**：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+**License**：[MIT License](LICENSE) ｜ **Third-Party Notices**：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ---
 
@@ -46,7 +46,7 @@
 
 * **作業系統**：Windows 10 / Windows 11 (x64)
 * **權限**：修改網卡 IP／DNS／VLAN 需要系統管理員權限（啟動時自動觸發 UAC 提權）。
-* **原始碼執行需求**：Python 3.10+、`PyQt6>=6.5`（詳見 [requirements.txt](requirements.txt)）。
+* **原始碼執行需求**：Python 3.10+、`PySide6-Essentials>=6.5`、Rust 工具鏈（建置 `nettool_core`，詳見 [requirements.txt](requirements.txt)）。
 
 ---
 
@@ -140,7 +140,7 @@ NetProfileSwitcher/
 
 ### 授權條款
 
-本專案採用 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 授權。第三方套件與離線 OUI 資料庫來源聲明請參閱 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本專案採用 **[MIT License](LICENSE)** 授權。第三方套件（PySide6 / Qt 6 LGPL-3.0、Rust Crates）與官方 IEEE OUI 資料庫來源聲明請參閱 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ---
 
@@ -172,7 +172,7 @@ NetProfileSwitcher/
 * **C-Subnet Rapid Sweep (ICMP + ARP Hybrid) & Offline OUI Vendor Lookup**
   * The Ping tab supports single IP/hostname as well as single Class-C ranges (e.g., `192.168.1.1-254` or `192.168.1.0/24`), strictly enforcing single C-subnet and max 255 IPs to prevent accidental wide scans.
   * High-concurrency **Windows `IcmpSendEcho` (200ms timeout) + `SendARP`** hybrid discovery detects live LAN devices even when ICMP is blocked by firewalls (`[在線 - 僅ARP]`).
-  * Embedded **40,000+ offline IEEE/Wireshark OUI database** (`O(1)` lookup, lazy-loaded at runtime) with random/LAA MAC detection (`2/6/A/E` second nibble) and zero-recompile custom extension via `oui_custom.csv`.
+  * Embedded **40,000+ offline IEEE SA OUI database** powered by Rust (`O(1)` lookup, lazy-loaded at runtime) with random/LAA MAC detection (`2/6/A/E` second nibble) and zero-recompile custom extension via `oui_custom.csv`.
 * **Built-in Tracert & TCP Port Scanner**
   * Streaming `tracert` and concurrent TCP connect / Windows `Test-NetConnection` port scanner.
 * **Edge Docking & System Tray**
@@ -182,7 +182,7 @@ NetProfileSwitcher/
 
 * Windows 10 / Windows 11 (x64)
 * Administrator privileges (auto-elevated via UAC when modifying NIC settings)
-* From source: Python 3.10+ and `PyQt6>=6.5`
+* From source: Python 3.10+, `PySide6-Essentials>=6.5`, and Rust toolchain (for `nettool_core`)
 
 ### Quick Start
 
@@ -222,5 +222,5 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -CertPath .\codesign.pfx -C
 
 ### License
 
-Licensed under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**.
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party component and dataset attributions (PyQt6, Qt 6, Wireshark `manuf` / IEEE OUI, PyInstaller).
+Licensed under the **[MIT License](LICENSE)**.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party component and dataset attributions (PySide6 / Qt 6 LGPL-3.0, Rust crates, IEEE SA OUI Registry, PyInstaller).

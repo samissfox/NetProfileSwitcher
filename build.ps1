@@ -67,8 +67,8 @@ if ($LASTEXITCODE -ne 0) { throw "pip install 失敗" }
     --exclude-module PySide6.QtNetwork `
     --exclude-module PyQt6 `
     --hidden-import nettool `
+    --hidden-import nettool_core `
     --hidden-import nettool.oui `
-    --hidden-import nettool._oui_data `
     --hidden-import nettool.ui_qt `
     --hidden-import nettool.ui_qt.real_backend `
     --hidden-import nettool.network `

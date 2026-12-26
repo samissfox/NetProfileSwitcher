@@ -506,10 +506,13 @@ class DockBlockedByToolTest(unittest.TestCase):
         from nettool.ui_qt import APP_VERSION
         from nettool.ui_qt.main_window import MainWindow
 
-        self.assertEqual(__version__, "3.03")
-        self.assertEqual(APP_VERSION, "3.03")
+        import nettool_core
+
+        self.assertEqual(__version__, "4.00")
+        self.assertEqual(APP_VERSION, "4.00")
+        self.assertEqual(nettool_core.core_version(), "4.0.0")
         win = MainWindow(MockBackend(apply_delay=0, tool_speed=1.0))
-        self.assertEqual(win.version, "3.03")
+        self.assertEqual(win.version, "4.00")
         win.show(); win.refresh(sync=True)
         APP.processEvents()
         # 驗證警告列顯示時，狀態卡各列文字高度不被壓縮裁切

@@ -30,7 +30,8 @@ pub struct TcpPortEvent {
 pub fn probe_icmp_win32(ip: &str, timeout_ms: u32) -> (bool, Option<f64>, Option<u8>) {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY32, IP_SUCCESS,
+        IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY, ICMP_ECHO_REPLY32,
+        IP_SUCCESS,
     };
 
     let Ok(addr) = ip.trim().parse::<Ipv4Addr>() else {
@@ -45,8 +46,9 @@ pub fn probe_icmp_win32(ip: &str, timeout_ms: u32) -> (bool, Option<f64>, Option
             return (false, None, None);
         }
 
-        let reply_size = std::mem::size_of::<ICMP_ECHO_REPLY32>() + SWEEP_PAYLOAD.len() + 64;
-        let mut buf = vec![0u8; reply_size];
+        let reply_size = std::mem::size_of::<ICMP_ECHO_REPLY>() + SWEEP_PAYLOAD.len() + 64;
+        let words = (reply_size + 7) / 8;
+        let mut buf = vec![0u64; words];
         let count = IcmpSendEcho(
             handle,
             dest,
@@ -54,7 +56,7 @@ pub fn probe_icmp_win32(ip: &str, timeout_ms: u32) -> (bool, Option<f64>, Option
             SWEEP_PAYLOAD.len() as u16,
             std::ptr::null(),
             buf.as_mut_ptr() as *mut _,
-            reply_size as u32,
+            (words * 8) as u32,
             timeout,
         );
         IcmpCloseHandle(handle);

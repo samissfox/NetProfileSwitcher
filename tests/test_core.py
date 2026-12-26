@@ -369,6 +369,19 @@ class NetworkEfficiencyAndErrorTest(unittest.TestCase):
             with self.assertRaises(network.NetworkError):
                 network._run_netsh("netsh interface ipv4 set address name=\"區域連線 2\" source=dhcp", ignore_already_enabled=False)
 
+    def test_rust_win32_query_all_live_readonly(self):
+        import sys
+        import time
+
+        if sys.platform != "win32":
+            self.skipTest("Windows-only Win32 adapter query test")
+        t0 = time.perf_counter()
+        adapters, snapshots = network._win32_query_all()
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        self.assertGreater(len(adapters), 0)
+        self.assertEqual(len(adapters), len(snapshots))
+        self.assertLess(elapsed_ms, 500.0)
+
 
 class RealBackendAdapterTest(unittest.TestCase):
     def test_refresh_state_and_apply_returns_status(self):

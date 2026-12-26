@@ -107,7 +107,7 @@ class WarnBox(QFrame):
 # 主視窗
 # =============================================================================
 class MainWindow(QWidget):
-    def __init__(self, backend: NetworkBackend, version: str = "3.03", demo: bool = False):
+    def __init__(self, backend: NetworkBackend, version: str = "4.00", demo: bool = False):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.backend = backend
         self.version = version

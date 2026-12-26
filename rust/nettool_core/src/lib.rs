@@ -1,3 +1,4 @@
+mod net;
 mod oui;
 mod tools;
 
@@ -6,8 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 
 /// 回傳 Rust 核心模組版本號（供煙霧測試與診斷使用）。
 #[pyfunction]
@@ -200,6 +202,71 @@ fn tcp_scan(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Native Windows network adapter query & netsh IP/DNS apply
+// ---------------------------------------------------------------------------
+#[pyfunction]
+fn query_adapters_win32(py: Python<'_>) -> PyResult<Py<PyList>> {
+    let records = py
+        .allow_threads(net::query_adapters_win32)
+        .map_err(PyRuntimeError::new_err)?;
+    let list = PyList::empty(py);
+    for rec in records {
+        let d = PyDict::new(py);
+        d.set_item("name", rec.name)?;
+        d.set_item("description", rec.description)?;
+        d.set_item("status", rec.status)?;
+        d.set_item("mac", rec.mac)?;
+        d.set_item("if_index", rec.if_index)?;
+        d.set_item("hardware", rec.hardware)?;
+        d.set_item("dhcp_enabled", rec.dhcp_enabled)?;
+        d.set_item("ip_address", rec.ip_address)?;
+        d.set_item("subnet_mask", rec.subnet_mask)?;
+        d.set_item("gateway", rec.gateway)?;
+        d.set_item("dns_dhcp", rec.dns_dhcp)?;
+        d.set_item("dns_servers", rec.dns_servers)?;
+        d.set_item("vlan_supported", rec.vlan_supported)?;
+        d.set_item("vlan_id", rec.vlan_id)?;
+        list.append(d)?;
+    }
+    Ok(list.unbind())
+}
+
+#[pyfunction]
+fn apply_ipv4_address(
+    py: Python<'_>,
+    adapter_name: String,
+    dhcp_enabled: bool,
+    ip_address: String,
+    subnet_mask: String,
+    gateway: String,
+) -> PyResult<()> {
+    py.allow_threads(move || {
+        net::apply_ipv4_address(
+            &adapter_name,
+            dhcp_enabled,
+            &ip_address,
+            &subnet_mask,
+            &gateway,
+        )
+    })
+    .map_err(PyRuntimeError::new_err)
+}
+
+#[pyfunction]
+fn apply_ipv4_dns(
+    py: Python<'_>,
+    adapter_name: String,
+    dns_dhcp: bool,
+    dns_primary: String,
+    dns_secondary: String,
+) -> PyResult<()> {
+    py.allow_threads(move || {
+        net::apply_ipv4_dns(&adapter_name, dns_dhcp, &dns_primary, &dns_secondary)
+    })
+    .map_err(PyRuntimeError::new_err)
+}
+
 #[pymodule]
 fn nettool_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RANDOM_MAC_LABEL", oui::RANDOM_MAC_LABEL)?;
@@ -218,6 +285,9 @@ fn nettool_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(probe_tcp, m)?)?;
     m.add_function(wrap_pyfunction!(ping_sweep, m)?)?;
     m.add_function(wrap_pyfunction!(tcp_scan, m)?)?;
+    m.add_function(wrap_pyfunction!(query_adapters_win32, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_ipv4_address, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_ipv4_dns, m)?)?;
     Ok(())
 }
 

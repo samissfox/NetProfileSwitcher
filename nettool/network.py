@@ -14,6 +14,8 @@ import tempfile
 import time
 from dataclasses import dataclass
 
+import nettool_core
+
 from .applog import get_logger
 from .matcher import mismatch_reasons, snapshot_matches
 from .models import AdapterInfo, AdapterSnapshot, Profile
@@ -582,305 +584,31 @@ def _adapters_from_json(raw: object) -> list[AdapterInfo]:
 
 
 # ---------------------------------------------------------------------------
-# 原生 Win32 API (iphlpapi.GetAdaptersAddresses + winreg) 高速查詢（< 2ms，免開 PowerShell）
+# 原生 Win32 API（由 Rust nettool_core 呼叫 GetAdaptersAddresses + Registry，< 2ms）
 # ---------------------------------------------------------------------------
-_WIN32_CLASS_KEY = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}"
-_WIN32_TCPIP_IF_KEY = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
-_AF_INET = 2
-_GAA_FLAGS = 0x0010 | 0x0080  # GAA_FLAG_INCLUDE_PREFIX | GAA_FLAG_INCLUDE_GATEWAYS
-_ERROR_BUFFER_OVERFLOW = 111
-_IF_TYPE_LOOPBACK = 24
-_IP_ADAPTER_DHCP_ENABLED = 0x0004
-_PREFIX_ORIGIN_WELL_KNOWN = 2
-_DNS_SPLIT_RE = re.compile(r"[,\s;]+")
-
-
-class _SocketAddress(ctypes.Structure):
-    _fields_ = [("lpSockaddr", ctypes.c_void_p), ("iSockaddrLength", ctypes.c_int)]
-
-
-class _SockaddrIn(ctypes.Structure):
-    _fields_ = [
-        ("sin_family", ctypes.c_uint16),
-        ("sin_port", ctypes.c_uint16),
-        ("sin_addr", ctypes.c_ubyte * 4),
-        ("sin_zero", ctypes.c_char * 8),
-    ]
-
-
-class _IpAdapterUnicastAddress(ctypes.Structure):
-    pass
-
-
-_IpAdapterUnicastAddress._fields_ = [
-    ("Length", ctypes.c_uint32),
-    ("Flags", ctypes.c_uint32),
-    ("Next", ctypes.POINTER(_IpAdapterUnicastAddress)),
-    ("Address", _SocketAddress),
-    ("PrefixOrigin", ctypes.c_int),
-    ("SuffixOrigin", ctypes.c_int),
-    ("DadState", ctypes.c_int),
-    ("ValidLifetime", ctypes.c_uint32),
-    ("PreferredLifetime", ctypes.c_uint32),
-    ("LeaseLifetime", ctypes.c_uint32),
-    ("OnLinkPrefixLength", ctypes.c_ubyte),
-]
-
-
-class _IpAdapterDnsServerAddress(ctypes.Structure):
-    pass
-
-
-_IpAdapterDnsServerAddress._fields_ = [
-    ("Length", ctypes.c_uint32),
-    ("Reserved", ctypes.c_uint32),
-    ("Next", ctypes.POINTER(_IpAdapterDnsServerAddress)),
-    ("Address", _SocketAddress),
-]
-
-
-class _IpAdapterGatewayAddress(ctypes.Structure):
-    pass
-
-
-_IpAdapterGatewayAddress._fields_ = [
-    ("Length", ctypes.c_uint32),
-    ("Reserved", ctypes.c_uint32),
-    ("Next", ctypes.POINTER(_IpAdapterGatewayAddress)),
-    ("Address", _SocketAddress),
-]
-
-
-class _IpAdapterAddresses(ctypes.Structure):
-    pass
-
-
-_IpAdapterAddresses._fields_ = [
-    ("Length", ctypes.c_uint32),
-    ("IfIndex", ctypes.c_uint32),
-    ("Next", ctypes.POINTER(_IpAdapterAddresses)),
-    ("AdapterName", ctypes.c_char_p),
-    ("FirstUnicastAddress", ctypes.POINTER(_IpAdapterUnicastAddress)),
-    ("FirstAnycastAddress", ctypes.c_void_p),
-    ("FirstMulticastAddress", ctypes.c_void_p),
-    ("FirstDnsServerAddress", ctypes.POINTER(_IpAdapterDnsServerAddress)),
-    ("DnsSuffix", ctypes.c_wchar_p),
-    ("Description", ctypes.c_wchar_p),
-    ("FriendlyName", ctypes.c_wchar_p),
-    ("PhysicalAddress", ctypes.c_ubyte * 8),
-    ("PhysicalAddressLength", ctypes.c_uint32),
-    ("Flags", ctypes.c_uint32),
-    ("Mtu", ctypes.c_uint32),
-    ("IfType", ctypes.c_uint32),
-    ("OperStatus", ctypes.c_int),
-    ("Ipv6IfIndex", ctypes.c_uint32),
-    ("ZoneIndices", ctypes.c_uint32 * 16),
-    ("FirstPrefix", ctypes.c_void_p),
-    ("TransmitLinkSpeed", ctypes.c_uint64),
-    ("ReceiveLinkSpeed", ctypes.c_uint64),
-    ("FirstWinsServerAddress", ctypes.c_void_p),
-    ("FirstGatewayAddress", ctypes.POINTER(_IpAdapterGatewayAddress)),
-]
-
-
-def _sockaddr_ipv4(sa: _SocketAddress) -> str:
-    if not sa.lpSockaddr:
-        return ""
-    sin = _SockaddrIn.from_address(sa.lpSockaddr)
-    if sin.sin_family != _AF_INET:
-        return ""
-    return ".".join(str(b) for b in sin.sin_addr)
-
-
-def _read_registry_adapter_meta() -> dict[str, tuple[bool, bool, int | None]]:
-    """從登錄檔讀取每張網卡的 (hardware, vlan_supported, vlan_id)，耗時 < 1ms。"""
-    import winreg
-
-    meta: dict[str, tuple[bool, bool, int | None]] = {}
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _WIN32_CLASS_KEY) as root:
-            idx = 0
-            while True:
-                try:
-                    sub = winreg.EnumKey(root, idx)
-                    idx += 1
-                except OSError:
-                    break
-                if not sub.isdigit():
-                    continue
-                try:
-                    with winreg.OpenKey(root, sub) as key:
-                        guid_raw, _ = winreg.QueryValueEx(key, "NetCfgInstanceId")
-                        guid = str(guid_raw).strip().upper()
-                        if not guid:
-                            continue
-                        if not guid.startswith("{"):
-                            guid = "{" + guid + "}"
-                        try:
-                            chars, _ = winreg.QueryValueEx(key, "Characteristics")
-                            hardware = bool(int(chars) & 0x4)
-                        except (OSError, ValueError, TypeError):
-                            hardware = False
-
-                        vlan_keys: list[tuple[str, str]] = []
-                        try:
-                            with winreg.OpenKey(key, r"Ndi\params") as params:
-                                j = 0
-                                while True:
-                                    try:
-                                        pname = winreg.EnumKey(params, j)
-                                        j += 1
-                                    except OSError:
-                                        break
-                                    try:
-                                        with winreg.OpenKey(params, pname) as pk:
-                                            try:
-                                                pdesc, _ = winreg.QueryValueEx(pk, "ParamDesc")
-                                            except OSError:
-                                                pdesc = ""
-                                        if re.search(r"vlan", pname, re.I) or re.search(r"vlan", str(pdesc), re.I):
-                                            vlan_keys.append((pname, str(pdesc)))
-                                    except OSError:
-                                        continue
-                        except OSError:
-                            pass
-
-                        vlan_supported = False
-                        vlan_id: int | None = None
-                        if vlan_keys:
-                            picked = None
-                            for kw, dn in vlan_keys:
-                                if re.match(r"^\*?vlanid$", kw, re.I) or re.match(r"^\s*vlan\s*id\s*$", dn, re.I):
-                                    picked = kw
-                                    break
-                            if picked is None:
-                                for kw, dn in vlan_keys:
-                                    if not re.search(r"priority", kw, re.I) and not re.search(r"priority", dn, re.I):
-                                        picked = kw
-                                        break
-                            if picked is None:
-                                picked = vlan_keys[0][0]
-                            vlan_supported = True
-                            try:
-                                raw_val, _ = winreg.QueryValueEx(key, picked)
-                            except OSError:
-                                raw_val = "0"
-                            txt = str(raw_val).strip()
-                            if re.search(r"disable|none|off|untagged", txt, re.I):
-                                vlan_id = 0
-                            else:
-                                match = re.search(r"(\d+)", txt)
-                                vlan_id = int(match.group(1)) if match else 0
-                        meta[guid] = (hardware, vlan_supported, vlan_id)
-                except OSError:
-                    continue
-    except OSError:
-        return {}
-    return meta
-
-
-def _read_registry_static_dns(guid: str) -> tuple[bool, list[str]]:
-    """讀取介面靜態 NameServer；若空白代表 DNS 為 DHCP 自動取得。"""
-    import winreg
-
-    if not guid:
-        return True, []
-    key_guid = guid if guid.startswith("{") else "{" + guid + "}"
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{_WIN32_TCPIP_IF_KEY}\\{key_guid}") as key:
-            raw_ns, _ = winreg.QueryValueEx(key, "NameServer")
-            text = str(raw_ns or "").strip()
-    except OSError:
-        text = ""
-    if not text:
-        return True, []
-    servers = [part for part in _DNS_SPLIT_RE.split(text) if is_ipv4(part)]
-    return False, servers
-
-
 def _win32_query_all() -> tuple[list[AdapterInfo], dict[str, AdapterSnapshot]]:
-    """透過 iphlpapi.GetAdaptersAddresses + winreg 一次取得所有網卡資訊與快照（< 2ms）。"""
+    """透過 Rust nettool_core 原生 Win32 API 一次取得所有網卡資訊與快照（< 2ms）。"""
     if sys.platform != "win32":
         raise OSError("not windows")
-    dll = ctypes.windll.iphlpapi
-    dll.GetAdaptersAddresses.argtypes = [
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_uint32),
-    ]
-    dll.GetAdaptersAddresses.restype = ctypes.c_uint32
+    try:
+        rows = nettool_core.query_adapters_win32()
+    except RuntimeError as exc:
+        raise OSError(str(exc)) from exc
 
-    size = ctypes.c_uint32(32768)
-    buf = ctypes.create_string_buffer(size.value)
-    rc = dll.GetAdaptersAddresses(_AF_INET, _GAA_FLAGS, None, buf, ctypes.byref(size))
-    if rc == _ERROR_BUFFER_OVERFLOW:
-        buf = ctypes.create_string_buffer(size.value)
-        rc = dll.GetAdaptersAddresses(_AF_INET, _GAA_FLAGS, None, buf, ctypes.byref(size))
-    if rc != 0:
-        raise OSError(f"GetAdaptersAddresses failed: {rc}")
-
-    reg_meta = _read_registry_adapter_meta()
     adapters: list[AdapterInfo] = []
     snapshots: dict[str, AdapterSnapshot] = {}
-
-    ptr = ctypes.cast(buf, ctypes.POINTER(_IpAdapterAddresses))
-    while ptr:
-        a = ptr.contents
-        ptr = a.Next
-        if a.IfType == _IF_TYPE_LOOPBACK:
-            continue
-        name = (a.FriendlyName or "").strip()
+    for row in rows:
+        name = str(row.get("name") or "").strip()
         if not name:
             continue
-        desc = (a.Description or "").strip()
-        status = "Up" if a.OperStatus == 1 else "Disconnected"
-        mac_len = min(int(a.PhysicalAddressLength), 8)
-        mac = "-".join(f"{a.PhysicalAddress[i]:02X}" for i in range(mac_len))
-        guid = (a.AdapterName or b"").decode("ascii", errors="ignore").strip().upper()
-        if guid and not guid.startswith("{"):
-            guid = "{" + guid + "}"
-        hardware, vlan_supported, vlan_id = reg_meta.get(guid, (False, False, None))
-        dhcp_enabled = bool(a.Flags & _IP_ADAPTER_DHCP_ENABLED)
-
-        ip_addr = ""
-        subnet_mask = ""
-        u = a.FirstUnicastAddress
-        while u:
-            uc = u.contents
-            u = uc.Next
-            if uc.PrefixOrigin == _PREFIX_ORIGIN_WELL_KNOWN:
-                continue
-            cand = _sockaddr_ipv4(uc.Address)
-            if cand:
-                ip_addr = cand
-                prefix_len = int(uc.OnLinkPrefixLength)
-                subnet_mask = prefix_to_mask(prefix_len) if 0 <= prefix_len <= 32 else ""
-                break
-
-        gateway = ""
-        g = a.FirstGatewayAddress
-        while g:
-            gc = g.contents
-            g = gc.Next
-            cand = _sockaddr_ipv4(gc.Address)
-            if cand and cand != "0.0.0.0":
-                gateway = cand
-                break
-
-        dns_dhcp, static_dns = _read_registry_static_dns(guid)
-        if dns_dhcp:
-            dns_servers: list[str] = []
-            d = a.FirstDnsServerAddress
-            while d:
-                dc = d.contents
-                d = dc.Next
-                cand = _sockaddr_ipv4(dc.Address)
-                if cand and cand not in dns_servers:
-                    dns_servers.append(cand)
-        else:
-            dns_servers = static_dns
+        desc = str(row.get("description") or "").strip()
+        status = str(row.get("status") or "").strip()
+        mac = str(row.get("mac") or "").strip()
+        if_index = int(row.get("if_index") or 0)
+        hardware = bool(row.get("hardware"))
+        vlan_supported = bool(row.get("vlan_supported"))
+        vlan_raw = row.get("vlan_id")
+        vlan_id = int(vlan_raw) if (vlan_supported and vlan_raw is not None) else None
 
         adapters.append(
             AdapterInfo(
@@ -888,7 +616,7 @@ def _win32_query_all() -> tuple[list[AdapterInfo], dict[str, AdapterSnapshot]]:
                 description=desc,
                 status=status,
                 mac=mac,
-                if_index=int(a.IfIndex),
+                if_index=if_index,
                 hardware=hardware,
             )
         )
@@ -897,12 +625,12 @@ def _win32_query_all() -> tuple[list[AdapterInfo], dict[str, AdapterSnapshot]]:
             description=desc,
             status=status,
             mac=mac,
-            dhcp_enabled=dhcp_enabled,
-            ip_address=ip_addr,
-            subnet_mask=subnet_mask,
-            gateway=gateway,
-            dns_dhcp=dns_dhcp,
-            dns_servers=dns_servers,
+            dhcp_enabled=bool(row.get("dhcp_enabled")),
+            ip_address=str(row.get("ip_address") or ""),
+            subnet_mask=str(row.get("subnet_mask") or ""),
+            gateway=str(row.get("gateway") or ""),
+            dns_dhcp=bool(row.get("dns_dhcp")),
+            dns_servers=[str(s) for s in (row.get("dns_servers") or []) if str(s).strip()],
             vlan_supported=vlan_supported,
             vlan_id=vlan_id,
         )
@@ -1035,57 +763,46 @@ def _run_netsh(command: str, timeout: float = 45, ignore_already_enabled: bool =
 
 
 def _set_ip(profile: Profile, adapter_name: str) -> None:
-    name = _netsh_name(adapter_name)
     if profile.dhcp_enabled:
-        _run_netsh(
-            f"netsh interface ipv4 set address name={name} source=dhcp store=persistent",
-            ignore_already_enabled=True,
-        )
+        log.info("rust netsh ipv4 dhcp on %s", adapter_name)
+        try:
+            nettool_core.apply_ipv4_address(adapter_name, True, "", "", "")
+        except RuntimeError as exc:
+            raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
         return
     address = profile.ip_address.strip()
     mask = canonical_mask(profile.subnet_mask)
     if not is_ipv4(address) or not is_netmask(mask):
         raise NetworkError("固定 IP 或子網路遮罩格式不正確。")
     gateway = profile.gateway.strip()
-    if gateway:
-        if not is_ipv4(gateway):
-            raise NetworkError("預設閘道格式不正確。")
-        command = (
-            f"netsh interface ipv4 set address name={name} source=static "
-            f"address={address} mask={mask} gateway={gateway} gwmetric=1 store=persistent"
-        )
-    else:
-        command = (
-            f"netsh interface ipv4 set address name={name} source=static "
-            f"address={address} mask={mask} gateway=none store=persistent"
-        )
-    _run_netsh(command)
+    if gateway and not is_ipv4(gateway):
+        raise NetworkError("預設閘道格式不正確。")
+    log.info("rust netsh ipv4 static %s/%s gw=%s on %s", address, mask, gateway or "none", adapter_name)
+    try:
+        nettool_core.apply_ipv4_address(adapter_name, False, address, mask, gateway)
+    except RuntimeError as exc:
+        raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
 
 
 def _set_dns(profile: Profile, adapter_name: str) -> None:
-    name = _netsh_name(adapter_name)
     if profile.dns_dhcp:
-        _run_netsh(
-            f"netsh interface ipv4 set dnsservers name={name} source=dhcp",
-            ignore_already_enabled=True,
-        )
+        log.info("rust netsh dns dhcp on %s", adapter_name)
+        try:
+            nettool_core.apply_ipv4_dns(adapter_name, True, "", "")
+        except RuntimeError as exc:
+            raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
         return
     primary = profile.dns_primary.strip()
     secondary = profile.dns_secondary.strip()
-    if not primary and not secondary:
-        _run_netsh(f"netsh interface ipv4 set dnsservers name={name} source=static address=none validate=no")
-        return
-    if not is_ipv4(primary):
+    if primary and not is_ipv4(primary):
         raise NetworkError("主 DNS 格式不正確。")
-    _run_netsh(
-        f"netsh interface ipv4 set dnsservers name={name} source=static address={primary} validate=no"
-    )
-    if secondary:
-        if not is_ipv4(secondary):
-            raise NetworkError("次 DNS 格式不正確。")
-        _run_netsh(
-            f"netsh interface ipv4 add dnsservers name={name} address={secondary} index=2 validate=no"
-        )
+    if secondary and not is_ipv4(secondary):
+        raise NetworkError("次 DNS 格式不正確。")
+    log.info("rust netsh dns static %s / %s on %s", primary or "none", secondary or "-", adapter_name)
+    try:
+        nettool_core.apply_ipv4_dns(adapter_name, False, primary, secondary)
+    except RuntimeError as exc:
+        raise NetworkError(_friendly(str(exc)) or str(exc)) from exc
 
 
 def _resolve(name: str, adapters: list[AdapterInfo]) -> AdapterInfo:
